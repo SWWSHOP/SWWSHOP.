@@ -1567,6 +1567,25 @@ function updateCartBadge() {
 
 function openCart() { renderCart(); openOverlay('cartOverlay'); }
 
+// Характеристика позиции: мг (жидкости, шайбы, одноразки, прочее) или Ом/Вт (испарители).
+// Берём сохранённую в заказе, иначе ищем в каталоге (с проверкой id, чтобы не перепутать после правок).
+function cartSpec(c) {
+  if (!c) return '';
+  if (c.spec) return c.spec;
+  const cat = c.category;
+  if (c.type === 'flavor') {
+    const line = data[cat]?.[c.lineIndex];
+    if (line && (line.flavors || []).some(f => f.id === c.id)) return specText(line, cat);
+    return '';
+  }
+  const it = data[cat]?.[c.index];
+  return it && it.id === c.id ? specText(it, cat) : '';
+}
+function itemLabel(c) {
+  const sp = cartSpec(c);
+  return sp ? `${c.name} · ${sp}` : c.name;
+}
+
 function getStockForCartItem(c) {
   if (!c) return 1;
   if (c.type === 'flavor') {
@@ -1604,7 +1623,7 @@ function renderCart() {
       return `
         <div class="cart-item">
           <div class="cart-item-info">
-            <div class="cart-item-name">${c.name}</div>
+            <div class="cart-item-name">${itemLabel(c)}</div>
             <div class="cart-item-price">${c.price} ₽ × ${q} = <b>${c.price * q} ₽</b></div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -1662,7 +1681,7 @@ function renderOrder() {
         return `
           <div class="cart-item">
             <div class="cart-item-info">
-              <div class="cart-item-name">${c.name}</div>
+              <div class="cart-item-name">${itemLabel(c)}</div>
               <div class="cart-item-price">${c.price} ₽ × ${q} = <b>${c.price * q} ₽</b></div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -1841,7 +1860,7 @@ async function submitOrder() {
     id: orderId, userId: user.id, userShortId: user.shortId,
     userName: name, userPhone: phone, userUsername: contactUsername,
     userContact: contact, username: user.username, telegramId: user.telegramId,
-    items: [...cart], subtotal, discount,
+    items: cart.map(c => ({ ...c, spec: cartSpec(c) })), subtotal, discount,
     discountCode: promoOn ? (appliedDiscount?.code || null) : null,
     coinSpent: coinSpend, totalPrice: finalTotal, cashbackEarned,
     payment, comment, status: 'pending', date: Date.now()
@@ -1874,7 +1893,7 @@ async function submitOrder() {
     db.ref('users/' + user.id).update({ phone, contactUsername }).catch(() => {});
 
     let adminMsg = `🛒 НОВЫЙ ЗАКАЗ #${orderId}\n\n👤 ${name}\n📱 ${contact}\n💳 ${payment}\n🆔 ${user.shortId}\n\n📋 Товары:\n`;
-    cart.forEach((it, i) => { adminMsg += `${i + 1}. ${it.name} × ${it.qty || 1} — ${it.price * (it.qty || 1)}₽\n`; });
+    cart.forEach((it, i) => { adminMsg += `${i + 1}. ${itemLabel(it)} × ${it.qty || 1} — ${it.price * (it.qty || 1)}₽\n`; });
     if (coinSpend > 0) adminMsg += `\n🪙 SWWCOIN: −${coinSpend}₽`;
     if (discount > 0) adminMsg += `\n💎 Купон: −${discount}₽`;
     adminMsg += `\n💰 К оплате: ${finalTotal}₽`;
@@ -1894,7 +1913,7 @@ async function submitOrder() {
     }
     if (user.telegramId && BOT_TOKEN && !BOT_TOKEN.startsWith('__')) {
       let userMsg = `✅ Заказ #${orderId} принят!\n\n📋 Товары:\n`;
-      cart.forEach((it, i) => { userMsg += `${i + 1}. ${it.name} × ${it.qty || 1} — ${it.price * (it.qty || 1)}₽\n`; });
+      cart.forEach((it, i) => { userMsg += `${i + 1}. ${itemLabel(it)} × ${it.qty || 1} — ${it.price * (it.qty || 1)}₽\n`; });
       if (coinSpend > 0) userMsg += `\n🪙 SWWCOIN: −${coinSpend}₽`;
       if (discount > 0) userMsg += `\n💎 Купон: −${discount}₽`;
       userMsg += `\n💰 К оплате: ${finalTotal}₽`;
@@ -2566,7 +2585,7 @@ function renderMyOrders() {
           <span class="order-status ${st.cls}">${st.txt}</span>
         </div>
         <div class="order-items">
-          ${(o.items || []).slice(0, 3).map(it => `• ${it.name} × ${it.qty || 1}`).join('<br>')}
+          ${(o.items || []).slice(0, 3).map(it => `• ${itemLabel(it)} × ${it.qty || 1}`).join('<br>')}
           ${(o.items || []).length > 3 ? `<br>... ещё ${o.items.length - 3}` : ''}
         </div>
         <div class="order-total">${o.totalPrice || o.total || 0} ₽</div>
@@ -2607,7 +2626,7 @@ function showOrderDetail(order, isAdminView) {
     ${order.comment ? `<div class="order-detail-row"><span class="lbl">Комментарий:</span><span class="val">${order.comment}</span></div>` : ''}
     <div style="margin-top:16px;">
       <div class="section-title" style="font-size:14px;">📋 Товары</div>
-      ${(order.items || []).map(it => `<div class="order-detail-row"><span class="lbl">${it.name}</span><span class="val">× ${it.qty || 1} = ${it.price * (it.qty || 1)} ₽</span></div>`).join('')}
+      ${(order.items || []).map(it => `<div class="order-detail-row"><span class="lbl">${itemLabel(it)}</span><span class="val">× ${it.qty || 1} = ${it.price * (it.qty || 1)} ₽</span></div>`).join('')}
     </div>
     <div style="margin-top:16px;background:var(--bg-2);border-radius:14px;padding:14px;border:1px solid var(--border);">
       <div class="order-detail-row"><span class="lbl">Подытог:</span><span class="val">${order.subtotal} ₽</span></div>
@@ -2808,7 +2827,7 @@ async function downloadPDFStatement(period) {
     const totalCashback = filtered.reduce((s, o) => s + (o.cashbackEarned || 0), 0);
 
     const rows = filtered.map((o, i) => {
-      const itemsText = (o.items || []).map(it => `${it.name} x${it.qty || 1}`).join('; ');
+      const itemsText = (o.items || []).map(it => `${itemLabel(it)} x${it.qty || 1}`).join('; ');
       return [
         (i + 1).toString(),
         '#' + (o.id || ''),
@@ -3200,7 +3219,7 @@ function renderAllOrders() {
         ${row('Оплата:', o.payment || '—')}
         ${o.comment ? row('Комментарий:', o.comment) : ''}
         <div style="margin:10px 0 4px;font-size:13px;font-weight:700;">📋 Товары</div>
-        ${items.map(it => row(it.name, `× ${it.qty || 1} = ${it.price * (it.qty || 1)} ₽`)).join('')}
+        ${items.map(it => row(itemLabel(it), `× ${it.qty || 1} = ${it.price * (it.qty || 1)} ₽`)).join('')}
         ${o.subtotal != null ? row('Подытог:', o.subtotal + ' ₽') : ''}
         ${o.discount > 0 ? row('Купон:', '−' + o.discount + ' ₽') : ''}
         ${o.coinSpent > 0 ? row('SWWCOIN:', '−' + o.coinSpent + ' ₽') : ''}
