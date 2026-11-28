@@ -1157,3 +1157,13 @@ body.light .ios-notif-spec { background: rgba(0,140,200,0.12); color: #0077aa; }
 .faq-step-t { font-size: 13.5px; line-height: 1.5; }
 .faq-step-t b { color: var(--accent); }
 .faq-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+
+/* Характеристика позиции (мг / Ом / Вт) в заказах и корзине */
+.spec-badge {
+  display: table; margin-top: 4px; padding: 3px 10px; border-radius: 10px;
+  font-size: 12px; font-weight: 800; line-height: 1.3;
+  background: rgba(0,212,255,0.16); color: var(--accent);
+}
+.spec-badge.warn { background: rgba(255,176,32,0.18); color: var(--warning); }
+.order-detail-row .lbl { flex: 1; min-width: 0; padding-right: 10px; }
+.order-detail-row .val { flex-shrink: 0; white-space: nowrap; }
