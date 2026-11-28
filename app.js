@@ -35,7 +35,12 @@ const CONFIG = {
 
   CASES: {
     COUPON_COOLDOWN_MS: 3 * 24 * 60 * 60 * 1000,
-    COIN_COOLDOWN_MS:   7 * 24 * 60 * 60 * 1000
+    COIN_COOLDOWN_MS:   7 * 24 * 60 * 60 * 1000,
+    // Цена покупки кейса за монеты SWWCOIN (1 монета = 1 ₽)
+    COUPON_PRICE: 50,
+    COIN_PRICE: 25,
+    // Через сколько сгорает промокод, выпавший из кейса
+    PROMO_TTL_MS: 30 * 24 * 60 * 60 * 1000
   },
 
   // Канал для обязательной подписки перед открытием кейса.
@@ -570,6 +575,16 @@ function updateBalanceUI() {
   if (el) el.textContent = (user?.balance || 0).toLocaleString('ru-RU');
 }
 
+// Промокод сгорел, если у него есть срок и он вышел
+function promoExpired(p) { return !!(p && p.expiresAt && Date.now() > p.expiresAt); }
+function promoLeftText(p) {
+  if (!p || !p.expiresAt) return '';
+  const left = p.expiresAt - Date.now();
+  if (left <= 0) return 'сгорел';
+  const d = Math.floor(left / 86400000), h = Math.floor(left % 86400000 / 3600000), m = Math.floor(left % 3600000 / 60000);
+  return 'сгорит через ' + (d ? `${d} д ${h} ч` : h ? `${h} ч ${m} мин` : `${m} мин`);
+}
+
 let discountOptions = [];
 let chosenDiscountCode = localStorage.getItem('sww_disc_choice') || null;
 
@@ -585,6 +600,7 @@ async function applySavedPromo() {
   }
   Object.entries(promos || {}).forEach(([code, p]) => {
     if (p.used) return;
+    if (promoExpired(p)) return;
     if (p.userId === uid || (!p.userId && !p.usedBy)) opts.push({ code, discount: p.discount, type: p.type || 'promo' });
   });
   opts.sort((x, y) => y.discount - x.discount);
@@ -595,7 +611,7 @@ async function applySavedPromo() {
   if (!opts.length) { appliedDiscount = null; useDiscountInOrder = false; return; }
   const pick = opts.find(o => o.code === chosenDiscountCode) || opts[0];
   appliedDiscount = { ...pick };
-  if (pick.locked) useDiscountInOrder = true;
+  if (pick.locked && !useBalanceInOrder) useDiscountInOrder = true;
   if (pick.type !== 'first_order') db.ref('users/' + uid + '/savedDiscount').set(appliedDiscount);
 }
 
@@ -607,6 +623,7 @@ function chooseDiscount(code) {
   try { localStorage.setItem('sww_disc_choice', code); } catch (_) {}
   appliedDiscount = { ...o };
   useDiscountInOrder = true;
+  useBalanceInOrder = false;
   renderOrder();
 }
 
@@ -641,6 +658,48 @@ function formatMg(mg) {
   const t = String(mg || '').trim();
   if (!t) return '';
   return /мг|mg/i.test(t) ? t : t + ' мг';
+}
+
+function formatOhm(v) {
+  const t = String(v || '').trim();
+  if (!t) return '';
+  return /ом|ohm|Ω/i.test(t) ? t : t + ' Ом';
+}
+function formatWatt(v) {
+  const t = String(v || '').trim();
+  if (!t) return '';
+  return /вт|w$/i.test(t) ? t : t + ' Вт';
+}
+// Короткая характеристика: мг (для всего, кроме испарителей) или Ом / Вт (испарители)
+function specParts(item, cat) {
+  if (!item) return [];
+  if (cat === 'coils') return [formatOhm(item.ohm), formatWatt(item.watt)].filter(Boolean);
+  return [formatMg(item.mg)].filter(Boolean);
+}
+const specText = (item, cat) => specParts(item, cat).join(' · ');
+const escAttr = v => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+// Поля характеристик в форме товара: мг или Ом/Вт зависят от категории
+function specFieldsHtml(cat, item, prefix) {
+  const it = item || {};
+  return `
+    <div id="${prefix}MgBox" style="display:${cat === 'coils' ? 'none' : 'block'};">
+      <div class="field"><label>Крепость, мг (необязательно)</label><input type="text" id="${prefix}Mg" value="${escAttr(it.mg)}" placeholder="20" /></div>
+    </div>
+    <div id="${prefix}CoilBox" style="display:${cat === 'coils' ? 'block' : 'none'};">
+      <div class="field"><label>Сопротивление, Ом (необязательно)</label><input type="text" id="${prefix}Ohm" value="${escAttr(it.ohm)}" placeholder="0.6" /></div>
+      <div class="field"><label>Мощность, Вт (необязательно)</label><input type="text" id="${prefix}Watt" value="${escAttr(it.watt)}" placeholder="30" /></div>
+    </div>`;
+}
+function specCatChanged(prefix) {
+  const cat = document.getElementById(prefix === 'addItem' ? 'addItemCategory' : '')?.value;
+  const mg = document.getElementById(prefix + 'MgBox'), coil = document.getElementById(prefix + 'CoilBox');
+  if (mg) mg.style.display = cat === 'coils' ? 'none' : 'block';
+  if (coil) coil.style.display = cat === 'coils' ? 'block' : 'none';
+}
+function readSpecs(prefix, cat) {
+  const v = id => (document.getElementById(prefix + id)?.value || '').trim();
+  return cat === 'coils' ? { ohm: v('Ohm'), watt: v('Watt'), mg: '' } : { mg: v('Mg'), ohm: '', watt: '' };
 }
 
 const CAT_PREFIX = { liquids: 'Жидкость', pouches: 'Шайбы', devices: 'Одноразка', coils: 'Испарители', other: '' };
@@ -890,6 +949,18 @@ function renderCatalog() {
     <section class="section">
       <div class="section-title">Категории</div>
       ${cats.map(c => renderCatCard(c)).join('')}
+      <div class="cat-card faq-card" onclick="openFaq()">
+        <div class="cat-left">
+          <div class="cat-icon faq-icon">❓</div>
+          <div class="cat-info">
+            <div class="cat-name">FAQ</div>
+            <div class="cat-desc">Как заказать, как найти товар и что можно на сайте</div>
+          </div>
+        </div>
+        <div class="cat-right">
+          <svg class="cat-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+        </div>
+      </div>
       ${isAdmin ? `
         <div style="margin-top:16px;padding:16px;background:var(--card);border:2px dashed var(--warning);border-radius:18px;">
           <div style="font-size:14px;font-weight:700;color:var(--warning);margin-bottom:10px;">👑 Быстрые действия админа</div>
@@ -1012,7 +1083,7 @@ function renderSquareProduct(item, i, catId) {
   else if (qty === 0) { statusClass = 'status-out-stock'; statusText = 'Нет'; }
 
   return `
-    <div class="product-square ${inCart ? 'in-cart' : ''} ${qty === 0 ? 'out-of-stock' : ''}">
+    <div class="product-square ${inCart ? 'in-cart' : ''} ${qty === 0 ? 'out-of-stock' : ''} ${specText(item, catId) ? 'has-admin' : ''}">
       <div class="product-square-top">
         <div class="product-square-name">${item.name}</div>
         <div class="product-square-price">${item.price} ₽</div>
@@ -1020,6 +1091,7 @@ function renderSquareProduct(item, i, catId) {
       <div class="product-square-bottom">
         <span class="product-square-cashback">🪙 Кешбек ${cb}%</span>
         <span class="product-square-status ${statusClass}">${statusText}</span>
+        ${specText(item, catId) ? `<div class="line-meta">${catId === 'coils' ? '🔥' : '💧'} ${specText(item, catId)}</div>` : ''}
         <button class="btn-add-cart ${inCart ? 'in-cart' : ''}" ${canAdd ? '' : 'disabled'}
                 onclick="event.stopPropagation();${canAdd ? `addToCartSimple('${catId}', ${i})` : ''}">
           ${inCart ? '✓ В корзине' : (qty > 0 ? '🛒 Добавить' : 'Нет')}
@@ -1160,11 +1232,12 @@ function openAddItemModal(catId) {
     <div class="field"><label>Цена (₽)</label><input type="number" id="addItemPrice" placeholder="300" /></div>
     <div class="field">
       <label>Категория</label>
-      <select id="addItemCategory">
+      <select id="addItemCategory" onchange="specCatChanged('addItem')">
         <option value="coils" ${catId === 'coils' ? 'selected' : ''}>Испарители</option>
         <option value="other" ${catId === 'other' ? 'selected' : ''}>Прочее</option>
       </select>
     </div>
+    ${specFieldsHtml(catId, null, 'addItem')}
     <div class="field"><label>Количество</label><input type="number" id="addItemQty" value="1" min="0" /></div>
     <div class="field"><label>Кешбек (%)</label><input type="number" id="addItemCashback" value="${CONFIG.DEFAULT_CASHBACK}" min="0" max="100" /></div>
     ${notifyCheckbox()}
@@ -1194,6 +1267,7 @@ function openEditItemModal(catId, index) {
     <h3 style="font-size:16px;font-weight:700;margin-bottom:14px;">✏️ Изменить товар</h3>
     <div class="field"><label>Название</label><input type="text" id="edItemName" value="${item.name.replace(/"/g, '&quot;')}" /></div>
     <div class="field"><label>Цена (₽)</label><input type="number" id="edItemPrice" value="${item.price}" /></div>
+    ${specFieldsHtml(catId, item, 'edItem')}
     <div class="field"><label>Количество</label><input type="number" id="edItemQty" value="${item.quantity || 0}" min="0" /></div>
     <div class="field"><label>Кешбек (%)</label><input type="number" id="edItemCashback" value="${getCashback(item)}" min="0" max="100" /></div>
     ${notifyCheckbox()}
@@ -1263,7 +1337,7 @@ async function adminAddLineSubmit() {
   });
 
   if (!data[category]) data[category] = [];
-  data[category].push({ name, price, cashback, mg, flavors });
+  data[category].push({ name, price, cashback, mg, flavors, addedAt: Date.now(), restockedAt: Date.now() });
   await db.ref('assortment').set(data);
   toast(`✅ Линейка добавлена (${flavors.length} вкусов)`, '✅');
   closeOverlay('editProductOverlay');
@@ -1285,14 +1359,21 @@ async function adminAddItemSubmit() {
   if (isNaN(cashback) || cashback < 0 || cashback > 100) { toast('❌ Кешбек 0-100', '❌'); return; }
 
   if (!data[category]) data[category] = [];
-  data[category].push({
+  const specs = readSpecs('addItem', category);
+  const newItem = {
     id: 'i_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
-    name, price, cashback, quantity: qty, inStock: qty > 0
-  });
+    name, price, cashback, quantity: qty, inStock: qty > 0, addedAt: Date.now()
+  };
+  if (specs.mg) newItem.mg = specs.mg;
+  if (specs.ohm) newItem.ohm = specs.ohm;
+  if (specs.watt) newItem.watt = specs.watt;
+  if (qty > 0) newItem.restockedAt = Date.now();
+  data[category].push(newItem);
   await db.ref('assortment').set(data);
   toast('✅ Товар добавлен', '✅');
   closeOverlay('editProductOverlay');
-  if (notify && qty > 0) notifyRestock(`🆕 Пополнение!\n\n${catFull(category, name)}`);
+  const spec = specText(newItem, category);
+  if (notify && qty > 0) notifyRestock(`🆕 Пополнение!\n\n${catFull(category, name)}${spec ? ' ' + spec : ''}`);
 }
 
 async function adminSaveLine(catId, index) {
@@ -1325,11 +1406,15 @@ async function adminSaveItem(catId, index) {
   const notify = wantNotify();
   item.name = name; item.price = price; item.quantity = qty;
   item.inStock = qty > 0; item.cashback = cb;
+  const specs = readSpecs('edItem', catId);
+  item.mg = specs.mg; item.ohm = specs.ohm; item.watt = specs.watt;
+  if (qty > oldQty) item.restockedAt = Date.now();
   await db.ref('assortment').set(data);
   toast('✅ Сохранено', '✅');
   closeOverlay('editProductOverlay');
   renderProductsInPlace();
-  if (notify && oldQty === 0 && qty > 0) notifyRestock(`🔄 Снова в наличии!\n\n${catFull(catId, name)}`);
+  const spec = specText(item, catId);
+  if (notify && oldQty === 0 && qty > 0) notifyRestock(`🔄 Снова в наличии!\n\n${catFull(catId, name)}${spec ? ' ' + spec : ''}`);
 }
 
 async function adminAddFlavorSubmit(catId, lineIndex) {
@@ -1345,6 +1430,7 @@ async function adminAddFlavorSubmit(catId, lineIndex) {
     id: 'f_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
     name: name, quantity: qty, inStock: qty > 0
   });
+  if (qty > 0) line.restockedAt = Date.now();
   await db.ref('assortment').set(data);
   toast('✅ Вкус добавлен', '✅');
   closeOverlay('editProductOverlay');
@@ -1364,6 +1450,7 @@ async function adminSaveFlavor(catId, lineIndex, flavorIndex) {
   line.flavors[flavorIndex].name = name;
   line.flavors[flavorIndex].quantity = qty;
   line.flavors[flavorIndex].inStock = qty > 0;
+  if (qty > oldQty) line.restockedAt = Date.now();
   await db.ref('assortment').set(data);
   toast('✅ Сохранено', '✅');
   closeOverlay('editProductOverlay');
@@ -1541,7 +1628,8 @@ function renderCart() {
    ЗАКАЗ
    ========================================================= */
 function renderOrder() {
-  if (appliedDiscount?.locked) useDiscountInOrder = true;
+  // Монеты и промокод взаимоисключающие
+  if (useBalanceInOrder && useDiscountInOrder) useDiscountInOrder = false;
   const subtotal = cart.reduce((s, c) => s + c.price * (c.qty || 1), 0);
   const totalQty = cart.reduce((s, c) => s + (c.qty || 1), 0);
   const totalCashbackRate = cart.length
@@ -1591,6 +1679,10 @@ function renderOrder() {
       ${cart.length ? `<div class="cart-total"><span>Подытог:</span><span class="val">${subtotal} ₽</span></div>` : ''}
     </section>
 
+    ${cart.length && (canUseCoins || appliedDiscount) ? `
+      <div class="pay-choice-note">⚖️ Выберите что-то <b>одно</b>: списать монеты <b>или</b> применить промокод</div>
+    ` : ''}
+
     ${cart.length && canUseCoins ? `
       <section class="section">
         <div class="section-title">🪙 SWWCOIN (макс. ${MAX_COIN_PERCENT}%)</div>
@@ -1618,8 +1710,7 @@ function renderOrder() {
               return `<button type="button" onclick="chooseDiscount('${o.code}')" style="padding:8px 12px;border-radius:12px;font-size:13px;font-weight:700;cursor:pointer;border:1px solid ${on ? 'var(--accent)' : 'var(--border)'};background:${on ? 'var(--accent)' : 'var(--card)'};color:${on ? '#fff' : 'inherit'};">−${o.discount}% · ${o.type === 'first_order' ? 'новичок' : o.code}</button>`;
             }).join('')}
           </div>` : ''}
-        <div class="promo-toggle ${useDiscountInOrder ? 'active' : ''} ${appliedDiscount.locked ? 'locked' : ''}"
-             onclick="${appliedDiscount.locked ? '' : 'toggleDiscount()'}">
+        <div class="promo-toggle ${useDiscountInOrder ? 'active' : ''}" onclick="toggleDiscount()">
           <div class="left">
             <span class="icon">${appliedDiscount.locked ? '🎉' : '💎'}</span>
             <div>
@@ -1672,13 +1763,14 @@ function renderOrder() {
 }
 
 function toggleDiscount() {
-  if (appliedDiscount?.locked) { toast('🔒 Нельзя отключить', '🔒'); return; }
   useDiscountInOrder = !useDiscountInOrder;
+  if (useDiscountInOrder && useBalanceInOrder) { useBalanceInOrder = false; toast('Промокод вместо монет', '🎫'); }
   renderOrder();
 }
 
 function toggleBalance() {
   useBalanceInOrder = !useBalanceInOrder;
+  if (useBalanceInOrder && useDiscountInOrder) { useDiscountInOrder = false; toast('Монеты вместо промокода', '🪙'); }
   renderOrder();
 }
 
@@ -1722,8 +1814,18 @@ async function submitOrder() {
   const coinSpend = useBalanceInOrder ? maxCoinSpend : 0;
   const afterCoin = subtotal - coinSpend;
 
+  // Либо монеты, либо промокод — не оба сразу
+  const promoOn = !coinSpend && useDiscountInOrder && !!appliedDiscount;
+  if (promoOn && appliedDiscount.code && promos[appliedDiscount.code] && promoExpired(promos[appliedDiscount.code])) {
+    toast('🔥 Этот промокод сгорел', '🔥');
+    submittingOrder = false;
+    if (btn) { btn.disabled = false; btn.textContent = '✅ Оформить заказ'; }
+    await applySavedPromo();
+    renderOrder();
+    return;
+  }
   let discount = 0;
-  if (useDiscountInOrder && appliedDiscount) {
+  if (promoOn) {
     discount = Math.round(afterCoin * appliedDiscount.discount / 100);
   }
   const finalTotal = afterCoin - discount;
@@ -1740,7 +1842,7 @@ async function submitOrder() {
     userName: name, userPhone: phone, userUsername: contactUsername,
     userContact: contact, username: user.username, telegramId: user.telegramId,
     items: [...cart], subtotal, discount,
-    discountCode: useDiscountInOrder ? (appliedDiscount?.code || null) : null,
+    discountCode: promoOn ? (appliedDiscount?.code || null) : null,
     coinSpent: coinSpend, totalPrice: finalTotal, cashbackEarned,
     payment, comment, status: 'pending', date: Date.now()
   };
@@ -1764,7 +1866,7 @@ async function submitOrder() {
         type: 'spend', amount: -coinSpend, orderId, date: Date.now()
       });
     }
-    if (useDiscountInOrder && appliedDiscount?.code && !appliedDiscount.locked && promos[appliedDiscount.code]) {
+    if (promoOn && appliedDiscount?.code && !appliedDiscount.locked && promos[appliedDiscount.code]) {
       await db.ref('promos/' + appliedDiscount.code).update({
         used: true, usedBy: user.id, usedAt: Date.now(), orderId
       });
@@ -1896,7 +1998,7 @@ function renderCases() {
   document.getElementById('app').innerHTML = `
     <section class="hero" style="padding:16px 0;">
       <h1 style="font-size:24px;">🎁 <span class="grad">Кейсы</span></h1>
-      <p>Открывай и получай бонусы</p>
+      <p>Открывай бесплатно по таймеру или покупай за монеты</p>
     </section>
     <div class="cases-container">
       ${renderCaseCard('coupon')}
@@ -1905,6 +2007,10 @@ function renderCases() {
     ${user.isAdmin ? `<button class="admin-action-btn btn-cyan" style="margin-top:14px;" onclick="showSubOverlay(null, 'test')">👁 Показать окно подписки (тест)</button>` : ''}
   `;
   updateCaseTimers();
+}
+
+function casePrice(type) {
+  return type === 'coupon' ? CONFIG.CASES.COUPON_PRICE : CONFIG.CASES.COIN_PRICE;
 }
 
 function renderCaseCard(type) {
@@ -1928,6 +2034,10 @@ function renderCaseCard(type) {
       </div>
       <button class="case-open-btn ${canOpen ? '' : 'cooling'}" id="btn-${type}" onclick="openCase('${type}')">
         ${canOpen ? (isCoupon ? '🎁 Открыть кейс' : '🪙 Открыть кейс') : '⏳ Ждите'}
+      </button>
+      <button class="case-buy-btn" id="buy-${type}" onclick="openCase('${type}', true)">
+        <span>🛒 Купить и открыть</span>
+        <span class="case-buy-price"><i class="coin-icon">₴</i>${casePrice(type)}</span>
       </button>
       <div class="case-timer" id="timer-${type}"></div>
       <div class="case-result" id="result-${type}"></div>
@@ -2076,6 +2186,12 @@ function updateCaseTimers() {
   ['coupon', 'coin'].forEach(type => {
     const timerEl = document.getElementById(`timer-${type}`);
     const btnEl = document.getElementById(`btn-${type}`);
+    const buyEl = document.getElementById(`buy-${type}`);
+    if (buyEl) {
+      const enough = (user.balance || 0) >= casePrice(type);
+      buyEl.classList.toggle('poor', !enough);
+      buyEl.disabled = !!caseOpening[type];
+    }
     if (!timerEl || !btnEl) return;
     if (caseOpening[type]) return;
     const label = type === 'coupon' ? '🎁 Открыть кейс' : '🪙 Открыть кейс';
@@ -2108,11 +2224,17 @@ function updateCaseTimers() {
 
 setInterval(() => { if (currentPage === 'cases') updateCaseTimers(); }, 1000);
 
-async function openCase(type) {
+async function openCase(type, paid) {
   if (caseOpening[type]) return;
   const isCoupon = type === 'coupon';
   const cooldown = isCoupon ? CONFIG.CASES.COUPON_COOLDOWN_MS : CONFIG.CASES.COIN_COOLDOWN_MS;
-  const onCooldown = !user.isAdmin && Date.now() - caseLastOpen[type] < cooldown;
+  const price = casePrice(type);
+  if (paid && (user.balance || 0) < price) {
+    toast(`❌ Не хватает монет: нужно ${price} 🪙, у вас ${user.balance || 0}`, '❌');
+    return;
+  }
+  // Платное открытие не зависит от таймера и не трогает бонусные кейсы
+  const onCooldown = !paid && !user.isAdmin && Date.now() - caseLastOpen[type] < cooldown;
   const useBonus = onCooldown && (caseBonus[type] || 0) > 0;
   if (onCooldown && !useBonus) {
     const left = cooldown - (Date.now() - caseLastOpen[type]);
@@ -2136,6 +2258,19 @@ async function openCase(type) {
     return;
   }
 
+  // Платный кейс: списываем монеты атомарно (баланс не уходит в минус)
+  let coinsCharged = 0;
+  if (paid) {
+    let ok = false;
+    try {
+      const res = await db.ref('users/' + user.id + '/balance').transaction(cur => (cur || 0) >= price ? cur - price : undefined);
+      ok = res.committed;
+    } catch (e) { ok = false; }
+    if (!ok) { caseOpening[type] = false; toast('❌ Не хватает монет для покупки кейса', '❌'); updateCaseTimers(); return; }
+    coinsCharged = price;
+    try { await db.ref('users/' + user.id + '/balanceHistory').push({ type: 'case_buy', amount: -price, caseType: type, date: Date.now() }); } catch (_) {}
+  }
+
   // Списываем бонусное открытие
   if (useBonus) {
     let ok = false;
@@ -2148,11 +2283,17 @@ async function openCase(type) {
 
   const btn = document.getElementById(`btn-${type}`);
   if (btn) { btn.disabled = true; btn.textContent = '🎁 Открываем...'; }
+  const buyBtn = document.getElementById(`buy-${type}`);
+  if (buyBtn) buyBtn.disabled = true;
   const items = isCoupon ? CASE_COUPON_ITEMS : CASE_COIN_ITEMS;
   const winnerIndex = pickWeighted(items);
   const winner = items[winnerIndex];
   const strip = document.getElementById(`strip-${type}`);
-  if (!strip) { caseOpening[type] = false; return; }
+  if (!strip) {
+    caseOpening[type] = false;
+    if (coinsCharged > 0) { try { await db.ref('users/' + user.id + '/balance').transaction(cur => (cur || 0) + coinsCharged); } catch (_) {} }
+    return;
+  }
   const WIN_POS = 45;
   const itemWidth = 110;
   const wrapWidth = strip.parentElement.clientWidth;
@@ -2169,7 +2310,7 @@ async function openCase(type) {
   strip.style.transition = 'transform 5s cubic-bezier(0.15, 0.85, 0.25, 1)';
   strip.style.transform = `translateX(${targetX}px)`;
   const prevLast = caseLastOpen[type];
-  if (!user.isAdmin && !useBonus) {
+  if (!user.isAdmin && !useBonus && !paid) {
     caseLastOpen[type] = Date.now();
     localStorage.setItem(`sww_case_${type}_last`, String(caseLastOpen[type]));
   }
@@ -2178,18 +2319,21 @@ async function openCase(type) {
     try {
     const resultEl = document.getElementById(`result-${type}`);
     const btnEl = document.getElementById(`btn-${type}`);
-    if (btnEl) { btnEl.disabled = false; updateCaseTimers(); }
+    if (btnEl) { btnEl.disabled = false; }
+    updateCaseTimers();
     if (isCoupon) {
       if (winner.discount > 0) {
         const code = 'CASE-' + Math.random().toString(36).slice(2, 6).toUpperCase();
         await db.ref('promos/' + code).set({
           discount: winner.discount, used: false, created: Date.now(),
-          type: 'case', userId: user.id, userName: user.firstName, uses: 0, maxUses: 1
+          type: 'case', userId: user.id, userName: user.firstName, uses: 0, maxUses: 1,
+          expiresAt: Date.now() + CONFIG.CASES.PROMO_TTL_MS
         });
         if (resultEl) resultEl.innerHTML = `
           <div style="color:var(--warning);font-size:14px;">🎉 Ваш купон</div>
           <div style="font-size:26px;font-weight:900;color:var(--warning);margin:8px 0;">${winner.discount}% скидка</div>
           <div style="font-size:12px;color:var(--text-dim);">Код: <b style="color:var(--accent);font-family:monospace;">${code}</b></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:4px;">🔥 Сгорит через 30 дней</div>
         `;
       } else {
         if (resultEl) resultEl.innerHTML = `<div style="color:#ff6b6b;font-size:15px;">😔 Пусто</div>`;
@@ -2212,7 +2356,13 @@ async function openCase(type) {
     } catch (e) {
       // Приз не выдался: возвращаем попытку
       console.error('Ошибка выдачи приза:', e);
-      if (useBonus) { try { await db.ref('users/' + user.id + '/bonusCases/' + type).transaction(cur => (cur || 0) + 1); } catch (e2) {} }
+      if (coinsCharged > 0) {
+        try {
+          await db.ref('users/' + user.id + '/balance').transaction(cur => (cur || 0) + coinsCharged);
+          await db.ref('users/' + user.id + '/balanceHistory').push({ type: 'refund', amount: coinsCharged, caseType: type, date: Date.now() });
+        } catch (e2) {}
+      }
+      else if (useBonus) { try { await db.ref('users/' + user.id + '/bonusCases/' + type).transaction(cur => (cur || 0) + 1); } catch (e2) {} }
       else if (!user.isAdmin) { caseLastOpen[type] = prevLast; localStorage.setItem(`sww_case_${type}_last`, String(prevLast)); }
       toast('❌ Не удалось выдать приз, попробуйте ещё раз', '❌');
       updateCaseTimers();
@@ -2487,17 +2637,22 @@ function renderMyPromos() {
     el.innerHTML = '<div class="empty-state"><div class="icon">🎫</div><h3>Скидок пока нет</h3></div>';
     return;
   }
-  el.innerHTML = mine.map(([code, p]) => `
-    <div class="order-card" style="cursor:default;">
+  el.innerHTML = mine.map(([code, p]) => {
+    const exp = !p.used && promoExpired(p);
+    const st = p.used ? ['status-cancelled', 'Использована'] : exp ? ['status-cancelled', 'Сгорела'] : ['status-completed', 'Активна'];
+    const left = !p.used && p.expiresAt ? promoLeftText(p) : '';
+    return `
+    <div class="order-card" style="cursor:default;${exp ? 'opacity:.55;' : ''}">
       <div class="order-head">
         <div>
           <div style="font-size:15px;font-weight:800;color:var(--warning);">${p.discount}% скидка</div>
           <div style="font-size:11px;font-family:monospace;color:var(--accent);margin-top:4px;">${code}</div>
+          ${left ? `<div style="font-size:11px;color:var(--text-dim);margin-top:4px;">🔥 ${left}</div>` : ''}
         </div>
-        <span class="order-status ${p.used ? 'status-cancelled' : 'status-completed'}">${p.used ? 'Использована' : 'Активна'}</span>
+        <span class="order-status ${st[0]}">${st[1]}</span>
       </div>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
 }
 
 function openContactEditor() {
@@ -3247,7 +3402,12 @@ function ensureBcStyles() {
     .bc-editor blockquote{margin:4px 0;padding:2px 0 2px 10px;border-left:3px solid var(--accent)}
     .bc-editor .tg-spoiler{background:rgba(128,128,128,.4);border-radius:4px}
     .bc-editor code{font-family:monospace;background:rgba(128,128,128,.25);padding:0 4px;border-radius:4px}
-    .bc-editor a{color:var(--accent);text-decoration:underline}`;
+    .bc-editor a{color:var(--accent);text-decoration:underline}
+    .bc-photo-row{display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap}
+    .bc-photo-btn{height:36px;padding:0 14px;border-radius:10px;border:1px dashed var(--accent);background:transparent;color:var(--accent);font-size:13px;font-weight:700;cursor:pointer;font-family:inherit}
+    .bc-photo-prev{position:relative;margin-bottom:8px;border-radius:14px;overflow:hidden;border:1px solid var(--border);background:var(--bg-2)}
+    .bc-photo-prev img{display:block;width:100%;max-height:260px;object-fit:contain}
+    .bc-photo-prev button{position:absolute;top:8px;right:8px;width:30px;height:30px;border-radius:50%;border:none;background:rgba(0,0,0,.65);color:#fff;font-size:14px;cursor:pointer}`;
   document.head.appendChild(st);
 }
 
@@ -3291,14 +3451,23 @@ function renderConsole() {
       <button type="button" onmousedown="event.preventDefault();bcCmd('link')">🔗</button>
       <button type="button" onmousedown="event.preventDefault();bcCmd('clear')">✖︎</button>
     </div>
-    <div id="bcEditor" class="bc-editor" contenteditable="true" data-placeholder="Текст сообщения..."></div>
+    <div class="bc-photo-row">
+      <button type="button" class="bc-photo-btn" onclick="document.getElementById('bcPhotoInput').click()">📷 Добавить фото</button>
+      <input type="file" id="bcPhotoInput" accept="image/*" style="display:none" onchange="bcPickPhoto(this.files && this.files[0]);this.value=''" />
+      <span style="font-size:11px;color:var(--text-dim);">можно и вставить из буфера</span>
+    </div>
+    <div id="bcPhotoPrev"></div>
+    <div id="bcEditor" class="bc-editor" contenteditable="true" data-placeholder="Текст сообщения (или подпись к фото)..."></div>
     <div style="font-size:11px;color:var(--text-dim);margin:6px 0 12px;">Выделите текст и нажмите кнопку: жирный, курсив, цитата, спойлер, код, ссылка.</div>
     <div id="bcStatus" style="font-size:13px;margin-bottom:10px;"></div>
     <button class="admin-action-btn btn-cyan" onclick="bcSend('test')">🧪 Тест мне</button>
     <button class="admin-action-btn btn-orange" onclick="bcSend('send')">📢 Отправить</button>
   `;
   const ed = document.getElementById('bcEditor');
+  bcRenderPhoto();
   ed.addEventListener('paste', e => {          // вставляем только чистый текст, без чужих стилей
+    const files = Array.from((e.clipboardData && e.clipboardData.files) || []).filter(f => /^image\//.test(f.type));
+    if (files.length) { e.preventDefault(); bcPickPhoto(files[0]); return; }
     e.preventDefault();
     const t = (e.clipboardData || window.clipboardData).getData('text/plain');
     document.execCommand('insertText', false, t);
@@ -3366,6 +3535,97 @@ function bcToTelegramHtml(root) {
   return walk(root).replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/* ---------- Фото в рассылке ---------- */
+let bcPhoto = null;   // { blob, url }
+
+// Сжимаем до 1600px JPEG, чтобы Telegram принял как обычное фото (а не файл)
+function bcCompressImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const max = 1600, k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * k));
+      c.height = Math.max(1, Math.round(img.height * k));
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(b => b ? resolve(b) : reject(new Error('toBlob')), 'image/jpeg', 0.88);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('img')); };
+    img.src = url;
+  });
+}
+
+async function bcPickPhoto(file) {
+  if (!file) return;
+  if (!/^image\//.test(file.type)) { toast('❌ Нужна картинка', '❌'); return; }
+  try {
+    const blob = await bcCompressImage(file);
+    if (bcPhoto) URL.revokeObjectURL(bcPhoto.url);
+    bcPhoto = { blob, url: URL.createObjectURL(blob) };
+    bcRenderPhoto();
+  } catch (_) { toast('❌ Не удалось прочитать фото', '❌'); }
+}
+
+function bcRemovePhoto() {
+  if (bcPhoto) URL.revokeObjectURL(bcPhoto.url);
+  bcPhoto = null;
+  bcRenderPhoto();
+}
+
+function bcRenderPhoto() {
+  const box = document.getElementById('bcPhotoPrev');
+  if (!box) return;
+  box.innerHTML = bcPhoto ? `
+    <div class="bc-photo-prev">
+      <img src="${bcPhoto.url}" alt="" />
+      <button type="button" onclick="bcRemovePhoto()" aria-label="Убрать фото">✕</button>
+    </div>` : '';
+}
+
+// photo: Blob (первая загрузка) или строка file_id (повторная отправка без перезагрузки)
+async function tgSendPhoto(chatId, photo, captionHtml) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let j;
+    try {
+      let r;
+      if (typeof photo === 'string') {
+        r = await fetch(`${tgBase()}/sendPhoto`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, photo, ...(captionHtml ? { caption: captionHtml, parse_mode: 'HTML' } : {}) })
+        });
+      } else {
+        const fd = new FormData();
+        fd.append('chat_id', String(chatId));
+        fd.append('photo', photo, 'photo.jpg');
+        if (captionHtml) { fd.append('caption', captionHtml); fd.append('parse_mode', 'HTML'); }
+        r = await fetch(`${tgBase()}/sendPhoto`, { method: 'POST', body: fd });
+      }
+      j = await r.json();
+    } catch (_) { return { ok: false, desc: 'нет связи с Telegram' }; }
+    if (j.ok) {
+      const arr = (j.result && j.result.photo) || [];
+      return { ok: true, fileId: arr.length ? arr[arr.length - 1].file_id : null };
+    }
+    if (j.error_code === 429 && attempt === 0) { await bcSleep(((j.parameters && j.parameters.retry_after) || 1) * 1000); continue; }
+    return { ok: false, code: j.error_code, desc: j.description };
+  }
+  return { ok: false };
+}
+
+// Отправка одному получателю: текст, фото или фото + подпись
+async function bcDeliver(chatId, html, plainLen) {
+  if (!bcPhoto) return tgSendHtml(chatId, html);
+  const capOk = plainLen <= 1024;
+  const r = await tgSendPhoto(chatId, bcPhoto.fileId || bcPhoto.blob, capOk ? html : '');
+  if (r.ok && r.fileId) bcPhoto.fileId = r.fileId;
+  if (r.ok && !capOk && html) return tgSendHtml(chatId, html);   // длинный текст — отдельным сообщением
+  return r;
+}
+
 async function tgSendHtml(chatId, html) {
   for (let attempt = 0; attempt < 2; attempt++) {
     let j;
@@ -3387,12 +3647,15 @@ let bcSending = false;
 async function bcSend(mode) {
   if (bcSending) return;
   if (!TG_PROXY && !adminBotToken) { toast('🔐 Сначала войдите как админ', '🔐'); return; }
-  const html = bcToTelegramHtml(document.getElementById('bcEditor'));
-  if (!html) { toast('❌ Пустое сообщение', '❌'); return; }
+  const editor = document.getElementById('bcEditor');
+  const html = bcToTelegramHtml(editor);
+  if (!html && !bcPhoto) { toast('❌ Пустое сообщение', '❌'); return; }
+  const plainLen = (editor.textContent || '').trim().length;
   const status = document.getElementById('bcStatus');
 
   if (mode === 'test') {
-    const r = await tgSendHtml(ADMIN_TELEGRAM_ID, html);
+    status.textContent = '⏳ Отправляем тест…';
+    const r = await bcDeliver(ADMIN_TELEGRAM_ID, html, plainLen);
     status.textContent = r.ok ? '✅ Тест отправлен вам в бота' : '❌ ' + (r.desc || 'ошибка');
     return;
   }
@@ -3410,7 +3673,7 @@ async function bcSend(mode) {
   bcSending = true;
   let sent = 0, blocked = 0, failed = 0, lastErr = '';
   for (let i = 0; i < ids.length; i++) {
-    const r = await tgSendHtml(ids[i], html);
+    const r = await bcDeliver(ids[i], html, plainLen);
     if (r.ok) sent++;
     else if (r.code === 403) blocked++;
     else { failed++; lastErr = r.desc || lastErr; }
@@ -3418,6 +3681,7 @@ async function bcSend(mode) {
     await bcSleep(45);
   }
   bcSending = false;
+  if (bcPhoto) delete bcPhoto.fileId;
   status.textContent = `✅ Готово. Доставлено: ${sent}, заблокировали бота: ${blocked}, ошибок: ${failed}` + (lastErr ? ` (${lastErr})` : '');
 }
 
@@ -3620,7 +3884,7 @@ function renderAllPromosAdmin() {
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <div style="flex:1;min-width:0;">
             <div style="font-weight:700;color:var(--warning);font-size:13px;">${p.discount}% · ${code}</div>
-            <div style="font-size:10px;color:var(--text-dim);">${owner} · ${p.used ? '❌' : '✅'}</div>
+            <div style="font-size:10px;color:var(--text-dim);">${owner} · ${p.used ? '❌' : promoExpired(p) ? '🔥 сгорел' : '✅'}${p.expiresAt && !p.used && !promoExpired(p) ? ' · ' + promoLeftText(p) : ''}</div>
           </div>
           <button class="btn btn-danger btn-sm" onclick="adminDeletePromo('${code}')">✕</button>
         </div>
@@ -3826,13 +4090,14 @@ async function claimAdventDay(d) {
       const pc = 'PC-' + Math.random().toString(36).slice(2, 7).toUpperCase();
       await db.ref('promos/' + pc).set({
         discount: rw.value, used: false, created: Date.now(), type: 'advent',
-        userId: user.id, userName: user.firstName, uses: 0, maxUses: 1
+        userId: user.id, userName: user.firstName, uses: 0, maxUses: 1,
+        ...(advTtlMs(a) ? { expiresAt: Date.now() + advTtlMs(a) } : {})
       });
     } else {
       const k = rw.type === 'case_coupon' ? 'coupon' : 'coin';
       await db.ref('users/' + user.id + '/bonusCases/' + k).transaction(c => (c || 0) + rw.value);
     }
-    toast('🎁 ' + advLabel(rw), '🎄');
+    toast('🎁 ' + advLabel(rw) + (rw.type === 'discount' && advTtlMs(a) ? ' · сгорит через ' + fmtDur(advTtlMs(a)) : ''), '🎄');
     renderAdventUser();
   } catch (e) { toast('❌ Не удалось получить награду', '❌'); }
 }
@@ -3841,7 +4106,15 @@ async function claimAdventDay(d) {
 function advNewForm() {
   const s = Date.now();
   return { id: 'adv_' + s, name: 'Адвент-календарь', days: ADV_MAX_DAYS, startAt: s, endAt: s + ADV_MAX_DAYS * 86400000,
-           rewards: Array.from({ length: ADV_MAX_DAYS }, () => ({ type: 'coins', value: 10 })), status: 'draft' };
+           rewards: Array.from({ length: ADV_MAX_DAYS }, () => ({ type: 'coins', value: 10 })), status: 'draft',
+           promoTtlValue: 30, promoTtlUnit: 'd' };
+}
+// Срок жизни промокодов-скидок из адвента: число + единица (м/ч/д). 0 = не сгорает
+const ADV_UNITS = { m: ['минут', 60000], h: ['часов', 3600000], d: ['дней', 86400000] };
+function advTtlMs(a) {
+  const v = a && a.promoTtlValue != null ? parseInt(a.promoTtlValue) : 30;
+  const u = ADV_UNITS[a && a.promoTtlUnit] || ADV_UNITS.d;
+  return v > 0 ? v * u[1] : 0;
 }
 const toLocalInput = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 function openAdventAdmin() {
@@ -3867,6 +4140,10 @@ function advReadForm() {
   advForm.days = Math.max(1, Math.min(ADV_MAX_DAYS, parseInt(g('advDays').value) || 1));
   advForm.startAt = new Date(g('advStart').value).getTime() || advForm.startAt;
   advForm.endAt = new Date(g('advEnd').value).getTime() || advForm.endAt;
+  if (g('advTtlVal')) {
+    advForm.promoTtlValue = Math.max(0, Math.min(100000, parseInt(g('advTtlVal').value) || 0));
+    advForm.promoTtlUnit = ADV_UNITS[g('advTtlUnit').value] ? g('advTtlUnit').value : 'd';
+  }
   advForm.rewards = Array.from({ length: advForm.days }, (_, i) => {
     const t = g('advType' + i) ? g('advType' + i).value : 'coins';
     return { type: t, value: advClamp(t, g('advVal' + i) ? g('advVal' + i).value : 0) };
@@ -3907,6 +4184,16 @@ function renderAdventAdmin() {
     <div class="field"><label>Количество дней (1–${ADV_MAX_DAYS})</label><input type="number" id="advDays" value="${f.days}" min="1" max="${ADV_MAX_DAYS}" onchange="advDaysChanged()" /></div>
     <div class="field"><label>Время начала</label><input type="datetime-local" id="advStart" value="${toLocalInput(f.startAt)}" onchange="advDaysChanged()" /></div>
     <div class="field"><label>Время окончания</label><input type="datetime-local" id="advEnd" value="${toLocalInput(f.endAt)}" /></div>
+    <div class="field" style="margin-top:6px;">
+      <label>🔥 Через сколько сгорят промокоды-скидки из календаря (0 = не сгорают)</label>
+      <div style="display:flex;gap:8px;">
+        <input type="number" id="advTtlVal" min="0" max="100000" value="${f.promoTtlValue != null ? f.promoTtlValue : 30}" style="flex:1;min-width:0;" />
+        <select id="advTtlUnit" style="width:120px;">
+          ${Object.entries(ADV_UNITS).map(([k, u]) => `<option value="${k}" ${(f.promoTtlUnit || 'd') === k ? 'selected' : ''}>${u[0]}</option>`).join('')}
+        </select>
+      </div>
+      <div style="font-size:11px;color:var(--text-dim);margin-top:6px;">Отсчёт идёт с момента, когда пользователь получил награду-скидку.</div>
+    </div>
     <div style="font-size:13px;font-weight:700;margin:14px 0 6px;">Подарки по дням</div>
     <div style="display:flex;gap:6px;margin-bottom:12px;">
       <select id="advFillType" style="flex:1;min-width:0;">${advTypeOptions('coins')}</select>
@@ -3972,6 +4259,227 @@ async function advStats() {
 }
 
 /* =========================================================
+   УВЕДОМЛЕНИЕ «НЕДАВНИЕ ПОСТУПЛЕНИЯ» (в стиле iOS)
+   Показывается один раз за сеанс. Без вкусов: только название линейки/товара и мг или Ом/Вт.
+   ========================================================= */
+const NOTIF_CATS = [
+  { id: 'liquids', label: 'Жидкость', icon: '💧' },
+  { id: 'pouches', label: 'Шайбы', icon: '🧊' },
+  { id: 'devices', label: 'Одноразка', icon: '📱' },
+  { id: 'coils', label: 'Испаритель', icon: '🔥' },
+  { id: 'other', label: '', icon: '📦' }
+];
+
+function collectRecentArrivals(limit) {
+  const list = [];
+  NOTIF_CATS.forEach(c => {
+    (data[c.id] || []).forEach((item, idx) => {
+      if (!item || !item.name) return;
+      const inStock = LINE_CATS.includes(c.id)
+        ? (item.flavors || []).some(f => (f.quantity || 0) > 0)
+        : (item.quantity || 0) > 0;
+      if (!inStock) return;
+      list.push({ cat: c, item, idx, ts: item.restockedAt || item.addedAt || 0 });
+    });
+  });
+  // Свежие сверху; у старых записей без даты порядок задаёт позиция в списке (новое добавляется в конец)
+  list.sort((a, b) => (b.ts - a.ts) || (b.idx - a.idx));
+  return { rows: list.slice(0, limit), more: Math.max(0, list.length - limit) };
+}
+
+let notifTimer = null;
+function closeIosNotif() {
+  const el = document.getElementById('iosNotif');
+  if (!el) return;
+  clearTimeout(notifTimer);
+  el.classList.remove('show');
+  el.classList.add('out');
+  setTimeout(() => el.remove(), 450);
+}
+
+function showArrivalsNotif() {
+  try { if (sessionStorage.getItem('sww_notif_shown')) return; sessionStorage.setItem('sww_notif_shown', '1'); } catch (_) {}
+  if (document.getElementById('iosNotif')) return;
+  const { rows, more } = collectRecentArrivals(5);
+  if (!rows.length) return;
+
+  const el = document.createElement('div');
+  el.id = 'iosNotif';
+  el.className = 'ios-notif';
+  el.innerHTML = `
+    <div class="ios-notif-head">
+      <div class="ios-notif-app">
+        <svg viewBox="0 0 48 48" fill="none"><path d="M24 4 L40 12 V26 C40 36 32 42 24 44 C16 42 8 36 8 26 V12 Z" fill="rgba(255,255,255,.12)" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><path d="M18 22 L22 18 L26 22 L30 18" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M30 28 L26 32 L22 28 L18 32" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <span class="ios-notif-name">SWWSHOP</span>
+      <span class="ios-notif-time">сейчас</span>
+    </div>
+    <div class="ios-notif-title">🆕 Недавние поступления</div>
+    <div class="ios-notif-list">
+      ${rows.map(r => {
+        const spec = specText(r.item, r.cat.id);
+        const nm = ((r.cat.label ? r.cat.label + ' ' : '') + r.item.name).trim();
+        return `<div class="ios-notif-row"><span class="ios-notif-ico">${r.cat.icon}</span><span class="ios-notif-nm">${advEsc(nm)}</span>${spec ? `<span class="ios-notif-spec">${advEsc(spec)}</span>` : ''}</div>`;
+      }).join('')}
+      ${more ? `<div class="ios-notif-more">и ещё ${more} в каталоге</div>` : ''}
+    </div>`;
+  document.body.appendChild(el);
+
+  // Тап — в каталог; свайп вверх — закрыть
+  let y0 = null, moved = false;
+  el.addEventListener('touchstart', e => { y0 = e.touches[0].clientY; moved = false; }, { passive: true });
+  el.addEventListener('touchmove', e => {
+    if (y0 == null) return;
+    const dy = e.touches[0].clientY - y0;
+    if (dy < 0) { moved = true; el.style.transform = `translateY(${dy}px)`; el.style.transition = 'none'; }
+  }, { passive: true });
+  el.addEventListener('touchend', e => {
+    if (y0 == null) return;
+    const dy = e.changedTouches[0].clientY - y0;
+    y0 = null;
+    el.style.transition = '';
+    if (dy < -30) { el.style.transform = ''; closeIosNotif(); }
+    else el.style.transform = '';
+  });
+  el.addEventListener('click', () => { if (moved) return; closeIosNotif(); navigate('catalog'); });
+
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('show')));
+  notifTimer = setTimeout(closeIosNotif, 8000);
+}
+
+/* =========================================================
+   FAQ
+   ========================================================= */
+const FAQ_CATS = [
+  { id: 'liquids', icon: '💧', name: 'Жидкости', desc: 'Жидкости для pod-систем и вейпов: крепость в мг указана на карточке' },
+  { id: 'pouches', icon: '🧊', name: 'Шайбы', desc: 'Никотиновые паучи, крепость в мг' },
+  { id: 'coils', icon: '🔥', name: 'Испарители', desc: 'Сменные койлы: сопротивление (Ом) и мощность (Вт)' },
+  { id: 'devices', icon: '📱', name: 'Одноразки', desc: 'Одноразовые электронные сигареты с выбором вкуса' },
+  { id: 'other', icon: '📦', name: 'Прочее', desc: 'Никобустеры и всё остальное' }
+];
+
+function faqTopics() {
+  const C = CONFIG;
+  return [
+    { id: 'order', icon: '🛒', name: 'Как сделать заказ', sub: 'Пошагово от выбора до подтверждения', steps: [
+      'Откройте вкладку <b>«Каталог»</b> и выберите категорию: жидкости, шайбы, испарители, одноразки или прочее.',
+      'В жидкостях, шайбах и одноразках нажмите на карточку и <b>выберите вкус</b>. В испарителях и прочем товар добавляется сразу.',
+      'Нажмите кнопку <b>🛒</b> рядом с нужным вкусом или <b>«Добавить»</b>. Количество меняется кнопками <b>− / +</b>.',
+      'Перейдите во вкладку <b>«Заказать»</b> (иконка корзины внизу): там вся ваша корзина и итоговая сумма.',
+      'Выберите, как оплатить скидкой: <b>монетами</b> или <b>промокодом</b> (что-то одно).',
+      'Заполните имя, телефон, username и способ оплаты, затем нажмите <b>«✅ Оформить заказ»</b>.',
+      'Мы получим заказ и свяжемся с вами. Статус виден в <b>Профиль → Мои заказы</b>.'
+    ], actions: [{ t: '🛍 Открыть каталог', js: "faqGoPage('catalog')" }, { t: '🛒 Перейти к заказу', js: "faqGoPage('order')" }] },
+    { id: 'find', icon: '🔍', name: 'Как найти товар', sub: 'Категории и поиск', steps: [
+      'На вкладке <b>«Каталог»</b> товары разложены по категориям, нажмите на нужную.',
+      'Внутри категории есть строка <b>🔍 Поиск</b>: начните вводить название.',
+      'Товары, которых нет, серые и помечены «Нет в наличии». Чтобы не пропустить новинки, смотрите уведомление <b>«Недавние поступления»</b> при входе.',
+      'Характеристики видны прямо на карточке: <b>мг</b> для жидкостей, шайб, одноразок и прочего, <b>Ом и Вт</b> для испарителей.'
+    ], actions: [{ t: '🛍 Открыть каталог', js: "faqGoPage('catalog')" }] },
+    { id: 'coins', icon: '🪙', name: 'Монеты и кешбек', sub: 'SWWCOIN: как получить и потратить', steps: [
+      'После каждого заказа вам начисляется <b>кешбек в монетах SWWCOIN</b> (обычно ' + C.DEFAULT_CASHBACK + '%, у отдельных товаров свой процент).',
+      '<b>1 монета = 1 ₽.</b> Баланс виден в шапке и в профиле.',
+      'В заказе включите переключатель «Списать SWWCOIN»: монетами можно оплатить до <b>' + C.MAX_COIN_PERCENT + '%</b> суммы заказа.',
+      'Монеты можно тратить и на <b>кейсы</b>: кейс со скидками стоит ' + C.CASES.COUPON_PRICE + ' 🪙, кейс с монетами ' + C.CASES.COIN_PRICE + ' 🪙.',
+      'Монеты и промокод в одном заказе <b>не суммируются</b>: выбирается что-то одно.'
+    ], actions: [{ t: '👤 Открыть профиль', js: "faqGoPage('profile')" }] },
+    { id: 'promo', icon: '🎫', name: 'Промокоды и скидки', sub: 'Как активировать и применить', steps: [
+      'Откройте <b>Профиль → «🎟 Промокод»</b>, введите код и нажмите «Активировать».',
+      'Монетный код сразу начислит монеты, скидочный создаст <b>скидку</b>, которая появится в «Мои скидки» и на странице заказа.',
+      'Скидка за первый заказ применяется новым покупателям автоматически.',
+      'Скидки из кейсов и адвента <b>сгорают</b>: срок виден в «Мои скидки», не откладывайте на потом.',
+      'Если скидок несколько, при заказе выберите <b>одну</b>. Монеты в этом случае не списываются.'
+    ], actions: [{ t: '👤 Открыть профиль', js: "faqGoPage('profile')" }] },
+    { id: 'cases', icon: '🎁', name: 'Кейсы', sub: 'Бесплатные и за монеты', steps: [
+      'Во вкладке <b>«Кейсы»</b> два кейса: со скидками и с монетами.',
+      'Бесплатно кейс можно открыть раз в ' + Math.round(C.CASES.COUPON_COOLDOWN_MS / 86400000) + ' дня (скидки) и раз в ' + Math.round(C.CASES.COIN_COOLDOWN_MS / 86400000) + ' дней (монеты). Нужна подписка на наш канал.',
+      'Не хотите ждать? Нажмите <b>«Купить и открыть»</b>: ' + C.CASES.COUPON_PRICE + ' 🪙 за кейс со скидками, ' + C.CASES.COIN_PRICE + ' 🪙 за кейс с монетами. Монеты спишутся с баланса.',
+      'Выигранная скидка становится промокодом и <b>сгорает через 30 дней</b>.'
+    ], actions: [{ t: '🎁 К кейсам', js: "faqGoPage('cases')" }] },
+    { id: 'advent', icon: '🎄', name: 'Адвент-календарь', sub: 'Подарки каждый день', steps: [
+      'Когда календарь запущен, в <b>Профиле</b> появляется карточка «Адвент».',
+      'Нажмите на открытый день 🎁 и заберите награду: монеты, скидку или бонусный кейс.',
+      'Закрытые дни 🔒 откроются в своё время. Скидки из календаря имеют срок действия.'
+    ], actions: [{ t: '👤 Открыть профиль', js: "faqGoPage('profile')" }] },
+    { id: 'ref', icon: '🤝', name: 'Приглашайте друзей', sub: 'Реферальная программа', steps: [
+      'В <b>Профиле</b> скопируйте свою реферальную ссылку или нажмите «Поделиться».',
+      'Друг получает скидку ' + C.REFERRAL.NEW_USER_DISCOUNT + '% на первый заказ.',
+      'Вы получаете <b>+' + C.REFERRAL.REFERRER_REWARD + '%</b> за каждые ' + C.REFERRAL.MIN_REFERRAL_SUM + ' ₽ оборота друга (от ' + C.REFERRAL.MIN_REFERRAL_ORDERS + ' заказов).'
+    ], actions: [{ t: '👤 Открыть профиль', js: "faqGoPage('profile')" }] },
+    { id: 'help', icon: '💬', name: 'Заказы и поддержка', sub: 'Статус, отмена, связь с нами', steps: [
+      '<b>Профиль → Мои заказы</b>: здесь все ваши заказы и их статусы.',
+      'Заказ в статусе «в обработке» можно <b>отменить</b>, товары вернутся на склад, а списанные монеты на баланс.',
+      'Остались вопросы? Нажмите <b>«Поддержка»</b> в профиле: ' + C.SUPPORT_USERNAME + '.'
+    ], actions: [{ t: '💬 Написать в поддержку', js: "closeOverlay('faqTopicOverlay');closeOverlay('faqOverlay');openSupport()" }] }
+  ];
+}
+
+function openFaq() {
+  const topics = faqTopics();
+  document.getElementById('faqContent').innerHTML = `
+    <div class="faq-hero">
+      <div class="faq-hero-ico">❓</div>
+      <div class="faq-hero-title">Как здесь всё устроено</div>
+      <div class="faq-hero-sub">Нажмите на нужный пункт, и откроется подробная инструкция</div>
+    </div>
+
+    <div class="faq-block-title">🛍 Что вы хотите заказать?</div>
+    <div class="faq-chips">
+      ${FAQ_CATS.map(c => `<button class="faq-chip" onclick="faqGoCat('${c.id}')"><span>${c.icon}</span>${c.name}</button>`).join('')}
+    </div>
+    <div class="faq-cat-list">
+      ${FAQ_CATS.map(c => `
+        <div class="faq-cat-row" onclick="faqGoCat('${c.id}')">
+          <span class="faq-cat-ico">${c.icon}</span>
+          <div class="faq-cat-txt"><b>${c.name}</b><span>${c.desc}</span></div>
+          <span class="menu-arrow">›</span>
+        </div>`).join('')}
+    </div>
+    <div class="faq-hint">👆 Если что-то из этого нужно, просто нажмите на него, и мы сразу откроем нужный раздел каталога.</div>
+
+    <div class="faq-block-title">📖 Инструкции</div>
+    <div class="faq-topics">
+      ${topics.map(t => `
+        <button class="faq-topic" onclick="openFaqTopic('${t.id}')">
+          <span class="faq-topic-ico">${t.icon}</span>
+          <span class="faq-topic-txt"><b>${t.name}</b><span>${t.sub}</span></span>
+          <span class="menu-arrow">›</span>
+        </button>`).join('')}
+    </div>`;
+  openOverlay('faqOverlay');
+}
+
+function openFaqTopic(id) {
+  const t = faqTopics().find(x => x.id === id);
+  if (!t) return;
+  document.getElementById('faqTopicTitle').textContent = t.icon + ' ' + t.name;
+  document.getElementById('faqTopicContent').innerHTML = `
+    <div class="faq-steps">
+      ${t.steps.map((st, i) => `<div class="faq-step"><span class="faq-step-n">${i + 1}</span><div class="faq-step-t">${st}</div></div>`).join('')}
+    </div>
+    <div class="faq-actions">
+      ${(t.actions || []).map(a => `<button class="btn btn-primary btn-block" onclick="${a.js}">${a.t}</button>`).join('')}
+      <button class="btn btn-ghost btn-block" onclick="closeOverlay('faqTopicOverlay')">← К списку</button>
+    </div>`;
+  openOverlay('faqTopicOverlay');
+}
+
+function faqGoPage(page) {
+  closeOverlay('faqTopicOverlay');
+  closeOverlay('faqOverlay');
+  navigate(page);
+}
+
+function faqGoCat(catId) {
+  closeOverlay('faqTopicOverlay');
+  closeOverlay('faqOverlay');
+  currentPage = 'catalog';
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === 'catalog'));
+  openCategory(catId);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+/* =========================================================
    СТАРТ
    ========================================================= */
 function withTimeout(p, ms) {
@@ -4025,6 +4533,7 @@ window.addEventListener('load', async () => {
     initialized = true;
     render();
     if (window.__stopPreloader) window.__stopPreloader();
+    setTimeout(() => { try { showArrivalsNotif(); } catch (e) { console.warn(e); } }, 1500);
   } catch (e) {
     console.error('startup error', e);
     showLoadError();
