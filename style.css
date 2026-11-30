@@ -1167,3 +1167,47 @@ body.light .ios-notif-spec { background: rgba(0,140,200,0.12); color: #0077aa; }
 .spec-badge.warn { background: rgba(255,176,32,0.18); color: var(--warning); }
 .order-detail-row .lbl { flex: 1; min-width: 0; padding-right: 10px; }
 .order-detail-row .val { flex-shrink: 0; white-space: nowrap; }
+
+/* ===== Подразделы ===== */
+.group-card {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; gap: 12px;
+  padding: 14px 16px; border-radius: 20px; cursor: pointer;
+  background: linear-gradient(135deg, rgba(0,212,255,0.08), rgba(124,58,237,0.08));
+  border: 1px solid var(--border); transition: all 0.25s;
+}
+.group-card:hover { border-color: var(--accent); transform: translateY(-2px); }
+.group-card:active { transform: scale(0.98); }
+.group-ico {
+  width: 46px; height: 46px; border-radius: 14px; flex-shrink: 0; font-size: 24px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bg-2); border: 1px solid var(--border);
+}
+.group-info { flex: 1; min-width: 0; }
+.group-name { font-size: 16px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-sub { font-size: 12px; color: var(--text-dim); margin-top: 3px; }
+.group-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.group-chip {
+  padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 700; cursor: pointer;
+  background: var(--bg-2); border: 1px solid var(--border); color: var(--text); font-family: inherit;
+}
+.group-chip:active { transform: scale(0.95); border-color: var(--accent); }
+
+/* ===== Зимняя тема: шапка Санты на названии и замёрзшие края ===== */
+body.winter .logo { position: relative; margin-right: 14px; }
+body.winter .logo::after {
+  content: ''; position: absolute; right: -15px; top: -11px;
+  width: 26px; height: 24px; transform: rotate(16deg);
+  background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 38'%3E%3Cpath d='M7 28C8 12 19 3 32 7c-4 6-2 15 4 21z' fill='%23e53935'/%3E%3Cpath d='M7 28C8 12 19 3 32 7' fill='none' stroke='%23ff8a80' stroke-width='1.5' stroke-linecap='round'/%3E%3Crect x='3' y='26' width='35' height='8' rx='4' fill='%23fff'/%3E%3Ccircle cx='33' cy='7' r='5' fill='%23fff'/%3E%3C/svg%3E");
+  filter: drop-shadow(0 2px 3px rgba(0,0,0,.35));
+  -webkit-text-fill-color: initial;
+}
+body.winter .frosty { position: relative; }
+.frost-edge {
+  position: absolute; left: 14px; width: calc(100% - 28px);
+  pointer-events: none; z-index: 3;
+  filter: drop-shadow(0 0 4px rgba(150,210,255,.6));
+}
+.frost-edge.top { top: 0; }
+.frost-edge.bottom { bottom: 0; transform: scaleY(-1); }
+.frost-corner { position: absolute; inset: 0; pointer-events: none; z-index: 3; border-radius: inherit; }
