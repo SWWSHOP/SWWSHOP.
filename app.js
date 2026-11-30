@@ -84,6 +84,7 @@ let useDiscountInOrder = true;
 let useBalanceInOrder = false;
 let currentPage = 'catalog';
 let currentCategory = '';
+let currentGroup = '';   // открытый подраздел внутри категории ('' = корень)
 let initialized = false;
 let submittingOrder = false;
 
@@ -793,7 +794,13 @@ function loadAssortment() {
       normalizeAssortment();
       syncCartWithData();
       if (first) { first = false; resolve(); return; }
-      if (initialized && currentPage === 'catalog') renderCatalog();
+      if (initialized && currentPage === 'catalog') {
+        // Если открыта категория/подраздел — обновляем её на месте, а не выкидываем в корень каталога
+        if (document.getElementById('productsList')) {
+          if (currentGroup && !groupsOf(currentCategory).some(g => g.name === currentGroup)) currentGroup = '';
+          renderProductsInPlace();
+        } else renderCatalog();
+      }
     }, err => {
       console.error('assortment error', err);
       if (first) { first = false; reject(err); }
@@ -872,7 +879,66 @@ function toggleTheme() {
 
 function applyWinter(on) {
   document.body.classList.toggle('winter', !!on);
-  if (on) createSnow(); else removeSnow();
+  if (on) { createSnow(); startFrost(); } else { removeSnow(); stopFrost(); }
+}
+
+/* ---------- Замёрзшие края (случайные, каждый раз новые) ---------- */
+const FROST_SEL = '.cat-card, .product-square, .group-card, .case-card, .balance-card, .order-card, .referral-card, .profile-header, .menu-item, .cart-item';
+let frostObs = null, frostRaf = 0;
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+// Сосульки со случайной длиной и шагом
+function icicleSvg(edge) {
+  const W = 300, H = Math.round(rnd(16, 30));
+  let x = 0, d = 'M0 0';
+  while (x < W) {
+    const w = rnd(7, 20), h = Math.random() < 0.25 ? rnd(H * 0.8, H) : rnd(H * 0.25, H * 0.6);
+    d += ` L${(x + w / 2).toFixed(1)} ${h.toFixed(1)} L${Math.min(W, x + w).toFixed(1)} 0`;
+    x += w;
+  }
+  d += ' Z';
+  const id = 'fg' + Math.random().toString(36).slice(2, 7);
+  return `<svg class="frost-edge ${edge}" style="height:${H}px" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#9fd6ff" stop-opacity=".55"/></linearGradient></defs>
+    <path d="${d}" fill="url(#${id})" stroke="rgba(255,255,255,.7)" stroke-width=".8" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+function frostOne(el) {
+  if (el.dataset.frost) return;
+  el.dataset.frost = '1';
+  if (Math.random() > 0.4) return;               // замораживается примерно каждый 2-3-й элемент
+  el.classList.add('frosty');
+  const kind = Math.random();
+  if (kind < 0.45) el.insertAdjacentHTML('beforeend', icicleSvg('top'));
+  else if (kind < 0.75) el.insertAdjacentHTML('beforeend', icicleSvg('bottom'));
+  else {
+    const c = ['0% 0%', '100% 0%', '0% 100%', '100% 100%'][Math.floor(Math.random() * 4)];
+    const sz = Math.round(rnd(38, 70));
+    el.insertAdjacentHTML('beforeend', `<span class="frost-corner" style="background:radial-gradient(circle at ${c}, rgba(255,255,255,.85), rgba(190,225,255,.4) ${sz * 0.5}%, transparent ${sz}%)"></span>`);
+  }
+}
+
+function frostScan() {
+  frostRaf = 0;
+  if (!document.body.classList.contains('winter')) return;
+  document.querySelectorAll(FROST_SEL).forEach(frostOne);
+}
+function frostSchedule() { if (!frostRaf) frostRaf = requestAnimationFrame(frostScan); }
+
+function startFrost() {
+  if (!frostObs) {
+    frostObs = new MutationObserver(muts => {
+      // игнорируем собственные вставки и ежесекундные таймеры
+      if (muts.some(m => [...m.addedNodes].some(n => n.nodeType === 1 && !n.classList.contains('frost-edge') && !n.classList.contains('frost-corner') && !n.classList.contains('snowflake')))) frostSchedule();
+    });
+    frostObs.observe(document.body, { childList: true, subtree: true });
+  }
+  frostSchedule();
+}
+function stopFrost() {
+  if (frostObs) { frostObs.disconnect(); frostObs = null; }
+  document.querySelectorAll('.frost-edge, .frost-corner').forEach(e => e.remove());
+  document.querySelectorAll('[data-frost]').forEach(e => { delete e.dataset.frost; e.classList.remove('frosty'); });
 }
 
 // Включает/выключает зиму для ВСЕХ пользователей (флаг хранится в Firebase)
@@ -1001,16 +1067,66 @@ function renderCatCard(cat) {
   `;
 }
 
-function openCategory(catId) {
+/* ---------- Подразделы (бренды/серии внутри категории) ---------- */
+const grpArg = g => `decodeURIComponent('${encodeURIComponent(g || '')}')`;
+const itemGroup = it => String((it && it.group) || '').trim();
+function groupsOf(catId) {
+  const m = new Map();
+  (data[catId] || []).forEach(it => {
+    const g = itemGroup(it); if (!g) return;
+    const o = m.get(g) || { name: g, count: 0, inStock: 0 };
+    o.count++;
+    const has = LINE_CATS.includes(catId) ? (it.flavors || []).some(f => (f.quantity || 0) > 0) : (it.quantity || 0) > 0;
+    if (has) o.inStock++;
+    m.set(g, o);
+  });
+  return [...m.values()];
+}
+// Поле «Подраздел» в формах + кнопки уже существующих подразделов
+function groupFieldHtml(catId, cur, prefix) {
+  return `
+    <div class="field">
+      <label>Подраздел (необязательно)</label>
+      <input type="text" id="${prefix}Group" value="${escAttr(cur)}" placeholder="Например: Боке" autocomplete="off" />
+      <div id="${prefix}GroupChips" class="group-chips">${groupChipsHtml(catId, prefix)}</div>
+    </div>`;
+}
+function groupChipsHtml(catId, prefix) {
+  const gs = groupsOf(catId);
+  if (!gs.length) return '<span style="font-size:11px;color:var(--text-dim);">Подразделов пока нет: впишите название, и он создастся</span>';
+  return gs.map(g => `<button type="button" class="group-chip" onclick="document.getElementById('${prefix}Group').value=${grpArg(g.name)}">📁 ${advEsc(g.name)}</button>`).join('');
+}
+function refreshGroupChips(selId, prefix) {
+  const cat = document.getElementById(selId)?.value;
+  const box = document.getElementById(prefix + 'GroupChips');
+  if (cat && box) box.innerHTML = groupChipsHtml(cat, prefix);
+}
+const readGroup = prefix => (document.getElementById(prefix + 'Group')?.value || '').trim().slice(0, 40);
+const defaultGroupFor = catId => (currentPage === 'catalog' && currentCategory === catId && currentGroup && document.getElementById('productsList')) ? currentGroup : '';
+
+async function adminRenameGroup(catId, oldName) {
+  if (!isAdmin) return;
+  const nn = (prompt('Новое название подраздела (пусто = убрать подраздел, товары останутся в категории)', oldName) ?? null);
+  if (nn === null) return;
+  const name = nn.trim().slice(0, 40);
+  (data[catId] || []).forEach(it => { if (itemGroup(it) === oldName) { if (name) it.group = name; else delete it.group; } });
+  await db.ref('assortment').set(data);
+  toast('✅ Подраздел обновлён', '📁');
+  openCategory(catId, name);
+}
+
+function openCategory(catId, group) {
   currentCategory = catId;
+  currentGroup = group && groupsOf(catId).some(g => g.name === group) ? group : '';
   const titles = { liquids: 'Жидкости', pouches: 'Шайбы', coils: 'Испарители', devices: 'Одноразки', other: 'Прочее' };
   const isSimple = SIMPLE_CATS.includes(catId);
   document.getElementById('app').innerHTML = `
-    <button class="back-btn" onclick="navigate('catalog')">
+    <button class="back-btn" onclick="${currentGroup ? `openCategory('${catId}')` : `navigate('catalog')`}">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-      Назад
+      Назад${currentGroup ? ' · ' + titles[catId] : ''}
     </button>
-    <h1 style="font-size:22px;font-weight:800;margin-bottom:16px;">${titles[catId]}</h1>
+    <h1 style="font-size:22px;font-weight:800;margin-bottom:${currentGroup ? 4 : 16}px;">${currentGroup ? '📁 ' + advEsc(currentGroup) : titles[catId]}</h1>
+    ${currentGroup ? `<div style="font-size:12px;color:var(--text-dim);margin-bottom:14px;">${titles[catId]}${isAdmin ? ` · <a href="#" style="color:var(--warning);" onclick="adminRenameGroup('${catId}', ${grpArg(currentGroup)});return false;">✏️ переименовать</a>` : ''}</div>` : ''}
     <input type="text" class="search-input" placeholder="🔍 Поиск..." oninput="filterProducts(this.value)" />
     ${isAdmin ? `
       <button class="admin-action-btn ${isSimple ? 'btn-cyan' : 'btn-green'}" 
@@ -1028,14 +1144,26 @@ function renderProducts(catId, query) {
   if (!items.length) return '<div class="empty-state"><div class="icon">📦</div><h3>Товаров пока нет</h3></div>';
 
   const q = (query || '').toLowerCase().trim();
-  const list = items
-    .map((item, i) => ({ item, i }))
-    .filter(({ item }) => item && (!q || (item.name || '').toLowerCase().includes(q)));
+  const inGroup = currentCategory === catId ? currentGroup : '';
+  const all = items.map((item, i) => ({ item, i })).filter(({ item }) => item);
+  // Внутри подраздела — только его товары; в корне без поиска — папки + товары без подраздела
+  let list = all.filter(({ item }) => (!q || (item.name || '').toLowerCase().includes(q)) &&
+    (inGroup ? itemGroup(item) === inGroup : (q || !itemGroup(item))));
+  const folders = (!inGroup && !q) ? groupsOf(catId) : [];
 
-  if (!list.length) return '<div class="empty-state"><div class="icon">🔍</div><h3>Ничего не найдено</h3></div>';
+  if (!list.length && !folders.length) return '<div class="empty-state"><div class="icon">🔍</div><h3>Ничего не найдено</h3></div>';
 
   const isLine = LINE_CATS.includes(catId);
-  return `<div class="product-grid">${list.map(({ item, i }) =>
+  const folderHtml = folders.map(g => `
+    <div class="group-card" onclick="openCategory('${catId}', ${grpArg(g.name)})">
+      <div class="group-ico">📁</div>
+      <div class="group-info">
+        <div class="group-name">${advEsc(g.name)}</div>
+        <div class="group-sub">${g.count} ${isLine ? 'линеек' : 'товаров'} · ${g.inStock ? `<span style="color:var(--success);">в наличии ${g.inStock}</span>` : '<span style="color:var(--danger);">нет в наличии</span>'}</div>
+      </div>
+      <span class="menu-arrow">›</span>
+    </div>`).join('');
+  return `<div class="product-grid">${folderHtml}${list.map(({ item, i }) =>
     isLine ? renderSquareLine(item, i, catId) : renderSquareProduct(item, i, catId)
   ).join('')}</div>`;
 }
@@ -1122,9 +1250,9 @@ function openLine(catId, index) {
   const cb = getCashback(line);
 
   document.getElementById('app').innerHTML = `
-    <button class="back-btn" onclick="openCategory('${catId}')">
+    <button class="back-btn" onclick="openCategory('${catId}', ${grpArg(itemGroup(line))})">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-      Назад
+      Назад${itemGroup(line) ? ' · ' + advEsc(itemGroup(line)) : ''}
     </button>
     <h1 style="font-size:22px;font-weight:800;margin-bottom:6px;">${line.name}</h1>
     <p style="color:var(--accent);font-weight:700;font-size:18px;margin-bottom:6px;">${line.price} ₽</p>
@@ -1206,12 +1334,13 @@ function openAddLineModal(catId) {
     <div class="field"><label>Крепость, мг (необязательно)</label><input type="text" id="addLineMg" placeholder="20" /></div>
     <div class="field">
       <label>Категория</label>
-      <select id="addLineCategory">
+      <select id="addLineCategory" onchange="refreshGroupChips('addLineCategory','addLine')">
         <option value="liquids" ${catId === 'liquids' ? 'selected' : ''}>Жидкости</option>
         <option value="pouches" ${catId === 'pouches' ? 'selected' : ''}>Шайбы</option>
         <option value="devices" ${catId === 'devices' ? 'selected' : ''}>Одноразки</option>
       </select>
     </div>
+    ${groupFieldHtml(catId, defaultGroupFor(catId), 'addLine')}
     <div class="field"><label>Кешбек (%)</label><input type="number" id="addLineCashback" value="${CONFIG.DEFAULT_CASHBACK}" min="0" max="100" /></div>
     <div class="field">
       <label>Вкусы (название,кол-во — по одному на строку)</label>
@@ -1232,11 +1361,12 @@ function openAddItemModal(catId) {
     <div class="field"><label>Цена (₽)</label><input type="number" id="addItemPrice" placeholder="300" /></div>
     <div class="field">
       <label>Категория</label>
-      <select id="addItemCategory" onchange="specCatChanged('addItem')">
+      <select id="addItemCategory" onchange="specCatChanged('addItem');refreshGroupChips('addItemCategory','addItem')">
         <option value="coils" ${catId === 'coils' ? 'selected' : ''}>Испарители</option>
         <option value="other" ${catId === 'other' ? 'selected' : ''}>Прочее</option>
       </select>
     </div>
+    ${groupFieldHtml(catId, defaultGroupFor(catId), 'addItem')}
     ${specFieldsHtml(catId, null, 'addItem')}
     <div class="field"><label>Количество</label><input type="number" id="addItemQty" value="1" min="0" /></div>
     <div class="field"><label>Кешбек (%)</label><input type="number" id="addItemCashback" value="${CONFIG.DEFAULT_CASHBACK}" min="0" max="100" /></div>
@@ -1254,6 +1384,7 @@ function openEditLineModal(catId, index) {
     <div class="field"><label>Название</label><input type="text" id="edLineName" value="${line.name.replace(/"/g, '&quot;')}" /></div>
     <div class="field"><label>Цена (₽)</label><input type="number" id="edLinePrice" value="${line.price}" /></div>
     <div class="field"><label>Крепость, мг (необязательно)</label><input type="text" id="edLineMg" value="${String(line.mg || '').replace(/"/g, '&quot;')}" placeholder="20" /></div>
+    ${groupFieldHtml(catId, itemGroup(line), 'edLine')}
     <div class="field"><label>Кешбек (%)</label><input type="number" id="edLineCashback" value="${getCashback(line)}" min="0" max="100" /></div>
     <button class="btn btn-primary btn-block" onclick="adminSaveLine('${catId}', ${index})">💾 Сохранить</button>
   `;
@@ -1267,6 +1398,7 @@ function openEditItemModal(catId, index) {
     <h3 style="font-size:16px;font-weight:700;margin-bottom:14px;">✏️ Изменить товар</h3>
     <div class="field"><label>Название</label><input type="text" id="edItemName" value="${item.name.replace(/"/g, '&quot;')}" /></div>
     <div class="field"><label>Цена (₽)</label><input type="number" id="edItemPrice" value="${item.price}" /></div>
+    ${groupFieldHtml(catId, itemGroup(item), 'edItem')}
     ${specFieldsHtml(catId, item, 'edItem')}
     <div class="field"><label>Количество</label><input type="number" id="edItemQty" value="${item.quantity || 0}" min="0" /></div>
     <div class="field"><label>Кешбек (%)</label><input type="number" id="edItemCashback" value="${getCashback(item)}" min="0" max="100" /></div>
@@ -1337,7 +1469,10 @@ async function adminAddLineSubmit() {
   });
 
   if (!data[category]) data[category] = [];
-  data[category].push({ name, price, cashback, mg, flavors, addedAt: Date.now(), restockedAt: Date.now() });
+  const newLine = { name, price, cashback, mg, flavors, addedAt: Date.now(), restockedAt: Date.now() };
+  const grp = readGroup('addLine');
+  if (grp) newLine.group = grp;
+  data[category].push(newLine);
   await db.ref('assortment').set(data);
   toast(`✅ Линейка добавлена (${flavors.length} вкусов)`, '✅');
   closeOverlay('editProductOverlay');
@@ -1367,6 +1502,8 @@ async function adminAddItemSubmit() {
   if (specs.mg) newItem.mg = specs.mg;
   if (specs.ohm) newItem.ohm = specs.ohm;
   if (specs.watt) newItem.watt = specs.watt;
+  const grpI = readGroup('addItem');
+  if (grpI) newItem.group = grpI;
   if (qty > 0) newItem.restockedAt = Date.now();
   data[category].push(newItem);
   await db.ref('assortment').set(data);
@@ -1386,6 +1523,8 @@ async function adminSaveLine(catId, index) {
   if (isNaN(cb) || cb < 0 || cb > 100) { toast('❌ Кешбек 0-100', '❌'); return; }
   line.name = name; line.price = price; line.cashback = cb;
   line.mg = (document.getElementById('edLineMg')?.value || '').trim();
+  const grpL = readGroup('edLine');
+  if (grpL) line.group = grpL; else delete line.group;
   await db.ref('assortment').set(data);
   toast('✅ Сохранено', '✅');
   closeOverlay('editProductOverlay');
@@ -1408,6 +1547,8 @@ async function adminSaveItem(catId, index) {
   item.inStock = qty > 0; item.cashback = cb;
   const specs = readSpecs('edItem', catId);
   item.mg = specs.mg; item.ohm = specs.ohm; item.watt = specs.watt;
+  const grpS = readGroup('edItem');
+  if (grpS) item.group = grpS; else delete item.group;
   if (qty > oldQty) item.restockedAt = Date.now();
   await db.ref('assortment').set(data);
   toast('✅ Сохранено', '✅');
@@ -1476,7 +1617,7 @@ async function adminDeleteLine(catId, index) {
   data[catId].splice(index, 1);
   await db.ref('assortment').set(data);
   toast('🗑️ Линейка удалена', '🗑️');
-  if (currentPage === 'catalog') openCategory(catId);
+  if (currentPage === 'catalog') openCategory(catId, currentGroup);
   else navigate('catalog');
 }
 
