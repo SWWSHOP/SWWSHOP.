@@ -1202,12 +1202,3 @@ body.winter .logo::after {
   filter: drop-shadow(0 2px 3px rgba(0,0,0,.35));
   -webkit-text-fill-color: initial;
 }
-body.winter .frosty { position: relative; }
-.frost-edge {
-  position: absolute; left: 14px; width: calc(100% - 28px);
-  pointer-events: none; z-index: 3;
-  filter: drop-shadow(0 0 4px rgba(150,210,255,.6));
-}
-.frost-edge.top { top: 0; }
-.frost-edge.bottom { bottom: 0; transform: scaleY(-1); }
-.frost-corner { position: absolute; inset: 0; pointer-events: none; z-index: 3; border-radius: inherit; }
