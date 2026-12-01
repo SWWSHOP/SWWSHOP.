@@ -879,66 +879,7 @@ function toggleTheme() {
 
 function applyWinter(on) {
   document.body.classList.toggle('winter', !!on);
-  if (on) { createSnow(); startFrost(); } else { removeSnow(); stopFrost(); }
-}
-
-/* ---------- Замёрзшие края (случайные, каждый раз новые) ---------- */
-const FROST_SEL = '.cat-card, .product-square, .group-card, .case-card, .balance-card, .order-card, .referral-card, .profile-header, .menu-item, .cart-item';
-let frostObs = null, frostRaf = 0;
-const rnd = (a, b) => a + Math.random() * (b - a);
-
-// Сосульки со случайной длиной и шагом
-function icicleSvg(edge) {
-  const W = 300, H = Math.round(rnd(16, 30));
-  let x = 0, d = 'M0 0';
-  while (x < W) {
-    const w = rnd(7, 20), h = Math.random() < 0.25 ? rnd(H * 0.8, H) : rnd(H * 0.25, H * 0.6);
-    d += ` L${(x + w / 2).toFixed(1)} ${h.toFixed(1)} L${Math.min(W, x + w).toFixed(1)} 0`;
-    x += w;
-  }
-  d += ' Z';
-  const id = 'fg' + Math.random().toString(36).slice(2, 7);
-  return `<svg class="frost-edge ${edge}" style="height:${H}px" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#9fd6ff" stop-opacity=".55"/></linearGradient></defs>
-    <path d="${d}" fill="url(#${id})" stroke="rgba(255,255,255,.7)" stroke-width=".8" vector-effect="non-scaling-stroke"/></svg>`;
-}
-
-function frostOne(el) {
-  if (el.dataset.frost) return;
-  el.dataset.frost = '1';
-  if (Math.random() > 0.4) return;               // замораживается примерно каждый 2-3-й элемент
-  el.classList.add('frosty');
-  const kind = Math.random();
-  if (kind < 0.45) el.insertAdjacentHTML('beforeend', icicleSvg('top'));
-  else if (kind < 0.75) el.insertAdjacentHTML('beforeend', icicleSvg('bottom'));
-  else {
-    const c = ['0% 0%', '100% 0%', '0% 100%', '100% 100%'][Math.floor(Math.random() * 4)];
-    const sz = Math.round(rnd(38, 70));
-    el.insertAdjacentHTML('beforeend', `<span class="frost-corner" style="background:radial-gradient(circle at ${c}, rgba(255,255,255,.85), rgba(190,225,255,.4) ${sz * 0.5}%, transparent ${sz}%)"></span>`);
-  }
-}
-
-function frostScan() {
-  frostRaf = 0;
-  if (!document.body.classList.contains('winter')) return;
-  document.querySelectorAll(FROST_SEL).forEach(frostOne);
-}
-function frostSchedule() { if (!frostRaf) frostRaf = requestAnimationFrame(frostScan); }
-
-function startFrost() {
-  if (!frostObs) {
-    frostObs = new MutationObserver(muts => {
-      // игнорируем собственные вставки и ежесекундные таймеры
-      if (muts.some(m => [...m.addedNodes].some(n => n.nodeType === 1 && !n.classList.contains('frost-edge') && !n.classList.contains('frost-corner') && !n.classList.contains('snowflake')))) frostSchedule();
-    });
-    frostObs.observe(document.body, { childList: true, subtree: true });
-  }
-  frostSchedule();
-}
-function stopFrost() {
-  if (frostObs) { frostObs.disconnect(); frostObs = null; }
-  document.querySelectorAll('.frost-edge, .frost-corner').forEach(e => e.remove());
-  document.querySelectorAll('[data-frost]').forEach(e => { delete e.dataset.frost; e.classList.remove('frosty'); });
+  if (on) createSnow(); else removeSnow();
 }
 
 // Включает/выключает зиму для ВСЕХ пользователей (флаг хранится в Firebase)
