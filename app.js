@@ -3102,6 +3102,12 @@ function renderAdmin() {
         <span class="menu-arrow">›</span>
       </button>
 
+      <button class="menu-item admin-only" onclick="openOverlay('activityOverlay');renderActivity()">
+        <div class="menu-icon" style="font-size:20px;">📊</div>
+        <div class="menu-text"><div class="title">Активность</div><div class="sub">Кто что смотрел и сколько сидел</div></div>
+        <span class="menu-arrow">›</span>
+      </button>
+
       <button class="menu-item admin-only" onclick="openAdventAdmin()">
         <div class="menu-icon" style="font-size:20px;">🎄</div>
         <div class="menu-text"><div class="title">Адвент-календарь</div><div class="sub">Создать и запустить</div></div>
@@ -4591,6 +4597,158 @@ function faqGoCat(catId) {
 }
 
 /* =========================================================
+   ЖУРНАЛ АКТИВНОСТИ (лёгкий): одна запись на сеанс
+   Пишем только важные действия + активное время. Хранится 14 дней.
+   ========================================================= */
+const ACT_KEEP_DAYS = 14;
+const ACT_MAX_EVENTS = 80;
+const act = { sid: null, start: 0, events: [], activeMs: 0, visSince: 0, dirty: false, timer: null, on: false };
+const ACT_ICON = { nav: '📄', cat: '📂', line: '💧', cart: '🛒', order: '✅', case: '🎁', promo: '🎫', faq: '❓' };
+const ACT_CAT = { liquids: 'Жидкости', pouches: 'Шайбы', coils: 'Испарители', devices: 'Одноразки', other: 'Прочее' };
+const ACT_PAGE = { catalog: 'Каталог', order: 'Заказать', cases: 'Кейсы', profile: 'Профиль' };
+
+function actEvent(code, detail) {
+  if (!act.on) return;
+  const t = Math.round((Date.now() - act.start) / 1000);
+  const d = String(detail == null ? '' : detail).slice(0, 40);
+  const last = act.events[act.events.length - 1];
+  if (last && last[1] === code && last[2] === d && t - last[0] < 3) return;   // повторы от перерисовок не пишем
+  act.events.push([t, code, d]);
+  if (act.events.length > ACT_MAX_EVENTS) act.events.splice(20, 1);   // начало и конец сеанса важнее середины
+  act.dirty = true;
+}
+
+function actActiveSec() {
+  return Math.round((act.activeMs + (document.visibilityState === 'visible' && act.visSince ? Date.now() - act.visSince : 0)) / 1000);
+}
+
+function actFlush() {
+  if (!act.on || !act.dirty || typeof db === 'undefined') return;
+  act.dirty = false;
+  const rec = {
+    uid: user.id, name: (user.firstName || '').slice(0, 30), un: (user.username || '').slice(0, 32),
+    start: act.start, last: Date.now(), act: actActiveSec(), ev: act.events
+  };
+  try { db.ref('activity/' + act.sid).set(rec).catch(() => {}); } catch (_) {}
+}
+
+function startActivity() {
+  if (act.on || !user || user.isAdmin || !user.id) return;   // свои заходы админа не пишем
+  act.on = true;
+  act.sid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  act.start = Date.now();
+  act.visSince = document.visibilityState === 'visible' ? Date.now() : 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') act.visSince = Date.now();
+    else { if (act.visSince) act.activeMs += Date.now() - act.visSince; act.visSince = 0; act.dirty = true; actFlush(); }
+  });
+  window.addEventListener('pagehide', () => { act.dirty = true; actFlush(); });
+  act.timer = setInterval(() => { act.dirty = true; actFlush(); }, 60000);   // раз в минуту, одна маленькая запись
+  actEvent('nav', ACT_PAGE[currentPage] || currentPage || 'Каталог');
+  setTimeout(actFlush, 4000);
+
+  // Подключаемся к действиям, не меняя их логику
+  const wrap = (name, fn) => {
+    const orig = window[name];
+    if (typeof orig !== 'function') return;
+    window[name] = function () {
+      try { fn.apply(null, arguments); } catch (_) {}
+      return orig.apply(this, arguments);
+    };
+  };
+  wrap('navigate', p => actEvent('nav', ACT_PAGE[p] || p));
+  wrap('openCategory', (c, g) => actEvent('cat', (ACT_CAT[c] || c) + (g ? ' / ' + g : '')));
+  wrap('openLine', (c, i) => actEvent('line', data[c] && data[c][i] ? data[c][i].name : c));
+  wrap('addToCartSimple', (c, i) => actEvent('cart', data[c] && data[c][i] ? data[c][i].name + specSuffix(data[c][i], c) : c));
+  wrap('addToCartFlavor', (c, l, f) => { const ln = data[c] && data[c][l]; actEvent('cart', ln ? ((ln.flavors || [])[f] || {}).name + ' / ' + ln.name : c); });
+  wrap('submitOrder', () => actEvent('order', 'оформление'));
+  wrap('openCase', (t, paid) => actEvent('case', (t === 'coupon' ? 'скидки' : 'монеты') + (paid ? ' (куплен)' : '')));
+  wrap('redeemCode', () => actEvent('promo', 'ввод кода'));
+  wrap('openFaq', () => actEvent('faq', ''));
+}
+const specSuffix = (it, c) => { const t = specText(it, c); return t ? ' · ' + t : ''; };
+
+/* ---------- Админка: «Активность» ---------- */
+let actSessions = [];
+const fmtSec = sec => sec >= 3600 ? `${Math.floor(sec / 3600)} ч ${Math.floor(sec % 3600 / 60)} мин` : sec >= 60 ? `${Math.floor(sec / 60)} мин ${sec % 60} с` : `${sec} с`;
+const fmtWhen = ts => new Date(ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+async function renderActivity() {
+  const el = document.getElementById('activityContent');
+  if (!el) return;
+  el.innerHTML = '<div class="empty-state"><div class="icon">⏳</div><h3>Загрузка…</h3></div>';
+  try {
+    // чистим записи старше срока (не больше 300 за раз)
+    const cutoff = Date.now() - ACT_KEEP_DAYS * 86400000;
+    const old = await db.ref('activity').orderByChild('start').endAt(cutoff).limitToFirst(300).once('value');
+    const rm = {}; old.forEach(c => { rm[c.key] = null; });
+    if (Object.keys(rm).length) await db.ref('activity').update(rm);
+    // читаем только последние 200 сеансов
+    const snap = await db.ref('activity').orderByChild('start').limitToLast(200).once('value');
+    actSessions = [];
+    snap.forEach(c => { const v = c.val(); if (v) actSessions.push({ id: c.key, ...v }); });
+  } catch (e) {
+    el.innerHTML = '<div class="empty-state"><div class="icon">🔒</div><h3>Нет доступа к журналу</h3><p>Добавьте правило для ветки activity в Firebase</p></div>';
+    return;
+  }
+  actSessions.sort((a, b) => (b.start || 0) - (a.start || 0));
+  if (!actSessions.length) { el.innerHTML = '<div class="empty-state"><div class="icon">📊</div><h3>Пока пусто</h3><p>Записи появятся, когда клиенты начнут заходить</p></div>'; return; }
+
+  const byUser = new Map();
+  actSessions.forEach(s => {
+    const u = byUser.get(s.uid) || { uid: s.uid, name: s.name, un: s.un, sessions: 0, sec: 0, last: 0, orders: 0, carts: 0 };
+    u.sessions++; u.sec += s.act || 0; u.last = Math.max(u.last, s.last || s.start || 0);
+    (s.ev || []).forEach(e => { if (e[1] === 'order') u.orders++; if (e[1] === 'cart') u.carts++; });
+    byUser.set(s.uid, u);
+  });
+  const users = [...byUser.values()].sort((a, b) => b.last - a.last);
+  const dayAgo = Date.now() - 86400000;
+  const today = actSessions.filter(s => (s.start || 0) > dayAgo);
+  const todayUsers = new Set(today.map(s => s.uid)).size;
+  const avg = today.length ? Math.round(today.reduce((a, s) => a + (s.act || 0), 0) / today.length) : 0;
+
+  el.innerHTML = `
+    <div class="admin-stats">
+      <div class="admin-stat"><div class="val">${todayUsers}</div><div class="lbl">Людей за 24 ч</div></div>
+      <div class="admin-stat"><div class="val">${today.length}</div><div class="lbl">Заходов за 24 ч</div></div>
+      <div class="admin-stat"><div class="val">${fmtSec(avg)}</div><div class="lbl">Средний заход</div></div>
+      <div class="admin-stat"><div class="val">${actSessions.length}</div><div class="lbl">Сеансов в журнале</div></div>
+    </div>
+    <div style="font-size:11px;color:var(--text-dim);margin-bottom:10px;">Последние ${actSessions.length} сеансов · записи старше ${ACT_KEEP_DAYS} дней удаляются сами</div>
+    ${users.map(u => `
+      <div class="order-card" onclick="showActivityUser('${advEsc(u.uid)}')">
+        <div class="order-head">
+          <div>
+            <div class="order-id" style="font-family:inherit;">${advEsc(u.name || 'Гость')}${u.un ? ` <span style="color:var(--text-dim);font-weight:500;">@${advEsc(u.un)}</span>` : ''}</div>
+            <div class="order-date">был: ${fmtWhen(u.last)}</div>
+          </div>
+          <span class="order-status status-completed">${fmtSec(u.sec)}</span>
+        </div>
+        <div class="order-items">заходов: ${u.sessions} · в корзину: ${u.carts} · оформлений: ${u.orders}</div>
+      </div>`).join('')}`;
+}
+
+function showActivityUser(uid) {
+  const el = document.getElementById('activityContent');
+  const list = actSessions.filter(s => s.uid === uid);
+  if (!el || !list.length) return;
+  const nm = list[0].name || 'Гость';
+  el.innerHTML = `
+    <button class="back-btn" onclick="renderActivity()">← Назад</button>
+    <div style="font-size:16px;font-weight:800;margin-bottom:10px;">${advEsc(nm)}${list[0].un ? ` <span style="color:var(--text-dim);font-weight:500;font-size:13px;">@${advEsc(list[0].un)}</span>` : ''}</div>
+    ${list.map(s => `
+      <div class="order-card" style="cursor:default;">
+        <div class="order-head">
+          <div class="order-id" style="font-family:inherit;">${fmtWhen(s.start)}</div>
+          <span class="order-status status-pending">${fmtSec(s.act || 0)}</span>
+        </div>
+        <div class="act-timeline">
+          ${(s.ev || []).map(e => `<div class="act-ev"><span class="act-t">${e[0] >= 60 ? Math.floor(e[0] / 60) + ':' + String(e[0] % 60).padStart(2, '0') : e[0] + 'с'}</span><span>${ACT_ICON[e[1]] || '•'} ${advEsc(e[2])}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-dim);">Нет действий</div>'}
+        </div>
+      </div>`).join('')}`;
+}
+
+/* =========================================================
    СТАРТ
    ========================================================= */
 function withTimeout(p, ms) {
@@ -4643,6 +4801,7 @@ window.addEventListener('load', async () => {
     await withTimeout(Promise.all([assortmentReady, initUser()]), 20000);
     initialized = true;
     render();
+    try { startActivity(); } catch (e) { console.warn(e); }
     if (window.__stopPreloader) window.__stopPreloader();
     setTimeout(() => { try { showArrivalsNotif(); } catch (e) { console.warn(e); } }, 1500);
   } catch (e) {
