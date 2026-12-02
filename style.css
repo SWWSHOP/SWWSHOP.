@@ -1202,3 +1202,8 @@ body.winter .logo::after {
   filter: drop-shadow(0 2px 3px rgba(0,0,0,.35));
   -webkit-text-fill-color: initial;
 }
+
+/* ===== Журнал активности ===== */
+.act-timeline { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.act-ev { display: flex; gap: 10px; font-size: 12.5px; line-height: 1.4; }
+.act-t { flex-shrink: 0; width: 38px; color: var(--text-dim); font-family: 'Courier New', monospace; font-size: 11px; padding-top: 1px; }
