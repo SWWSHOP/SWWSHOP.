@@ -40,7 +40,10 @@ const CONFIG = {
     COUPON_PRICE: 50,
     COIN_PRICE: 25,
     // Через сколько сгорает промокод, выпавший из кейса
-    PROMO_TTL_MS: 30 * 24 * 60 * 60 * 1000
+    PROMO_TTL_MS: 30 * 24 * 60 * 60 * 1000,
+    // Кейс с кешбеком: раз в 7 дней, купить нельзя, бонус действует 24 часа
+    CASHBACK_COOLDOWN_MS: 7 * 24 * 60 * 60 * 1000,
+    CASHBACK_TTL_MS: 24 * 60 * 60 * 1000
   },
 
   // Канал для обязательной подписки перед открытием кейса.
@@ -88,12 +91,22 @@ let currentGroup = '';   // открытый подраздел внутри к�
 let initialized = false;
 let submittingOrder = false;
 
-let caseOpening = { coupon: false, coin: false };
+let caseOpening = { coupon: false, coin: false, cashback: false };
 let caseBonus = { coupon: 0, coin: 0 };
 let caseLastOpen = {
   coupon: parseInt(localStorage.getItem('sww_case_coupon_last') || '0'),
   coin: parseInt(localStorage.getItem('sww_case_coin_last') || '0')
 };
+
+// Бонус кейса с кешбеком: { percent, openedAt, expiresAt } (хранится на сервере)
+let cashbackBoost = null;
+let cashbackX2 = false;   // админ включил «X2 кешбек» для всех
+
+const boostActive = () => !!(cashbackBoost && cashbackBoost.expiresAt > Date.now() && cashbackBoost.percent > 0);
+const boostPercent = () => boostActive() ? Number(cashbackBoost.percent) : 0;
+// Итоговый процент кешбека: базовый + бонус из кейса, затем X2
+const effCashback = base => (Number(base) + boostPercent()) * (cashbackX2 ? 2 : 1);
+const fmtPct = v => String(Math.round(v * 10) / 10);
 
 /* =========================================================
    ПРЕЛОАДЕР
@@ -535,6 +548,13 @@ async function initUser() {
     firstSeen: u?.firstSeen || Date.now()
   });
 
+  db.ref('users/' + uid + '/cashbackBoost').on('value', s => {
+    cashbackBoost = s.val() || null;
+    renderBoostBar();
+    if (currentPage === 'cases') updateCaseTimers();
+    refreshCashbackUi();
+  });
+
   db.ref('users/' + uid + '/bonusCases').on('value', s => {
     const v = s.val() || {};
     caseBonus = { coupon: v.coupon || 0, coin: v.coin || 0 };
@@ -897,6 +917,12 @@ async function toggleWinter() {
 // Подписка на изменения в реальном времени
 function listenWinter() {
   db.ref('meta/settings/winter').on('value', snap => applyWinter(snap.val() === true));
+  db.ref('meta/settings/cashbackX2').on('value', snap => {
+    cashbackX2 = snap.val() === true;
+    renderBoostBar();
+    refreshCashbackUi();
+    if (document.getElementById('adminOverlay')?.classList.contains('open')) { try { renderAdmin(); } catch (_) {} }
+  });
 }
 
 function createSnow() {
@@ -1114,7 +1140,7 @@ function renderSquareLine(line, i, catId) {
   const inStockCount = flavors.filter(f => (f.quantity || 0) > 0).length;
   const totalQty = flavors.reduce((s, f) => s + (f.quantity || 0), 0);
   const hasStock = inStockCount > 0;
-  const cb = getCashback(line);
+  const cb = fmtPct(effCashback(getCashback(line)));
   const statusClass = hasStock ? 'status-in-stock' : 'status-out-stock';
   const statusText = hasStock ? 'В наличии' : 'Нет в наличии';
 
@@ -1146,7 +1172,7 @@ function renderSquareProduct(item, i, catId) {
   const qty = item.quantity || 0;
   const inCart = cart.some(c => c.id === item.id);
   const canAdd = qty > 0 && !inCart;
-  const cb = getCashback(item);
+  const cb = fmtPct(effCashback(getCashback(item)));
   let statusClass = 'status-in-stock', statusText = 'В наличии';
   if (inCart) { statusClass = 'status-in-cart'; statusText = '✓ В корзине'; }
   else if (qty === 0) { statusClass = 'status-out-stock'; statusText = 'Нет'; }
@@ -1188,7 +1214,7 @@ function openLine(catId, index) {
   const line = data[catId][index];
   if (!line) { navigate('catalog'); return; }
   if (!line.flavors) line.flavors = [];
-  const cb = getCashback(line);
+  const cb = fmtPct(effCashback(getCashback(line)));
 
   document.getElementById('app').innerHTML = `
     <button class="back-btn" onclick="openCategory('${catId}', ${grpArg(itemGroup(line))})">
@@ -1744,8 +1770,8 @@ function renderOrder() {
   const subtotal = cart.reduce((s, c) => s + c.price * (c.qty || 1), 0);
   const totalQty = cart.reduce((s, c) => s + (c.qty || 1), 0);
   const totalCashbackRate = cart.length
-    ? cart.reduce((s, c) => s + (c.cashback || CONFIG.DEFAULT_CASHBACK) * c.price * (c.qty || 1), 0) / subtotal
-    : CONFIG.DEFAULT_CASHBACK;
+    ? cart.reduce((s, c) => s + effCashback(c.cashback || CONFIG.DEFAULT_CASHBACK) * c.price * (c.qty || 1), 0) / subtotal
+    : effCashback(CONFIG.DEFAULT_CASHBACK);
   const MAX_COIN_PERCENT = CONFIG.MAX_COIN_PERCENT;
   const maxCoinByLimit = Math.floor(subtotal * MAX_COIN_PERCENT / 100);
   const maxCoinSpend = Math.min(user.balance || 0, maxCoinByLimit);
@@ -1942,8 +1968,8 @@ async function submitOrder() {
   const finalTotal = afterCoin - discount;
 
   const totalCashbackRate = cart.length
-    ? cart.reduce((s, c) => s + (c.cashback || CONFIG.DEFAULT_CASHBACK) * c.price * (c.qty || 1), 0) / subtotal
-    : CONFIG.DEFAULT_CASHBACK;
+    ? cart.reduce((s, c) => s + effCashback(c.cashback || CONFIG.DEFAULT_CASHBACK) * c.price * (c.qty || 1), 0) / subtotal
+    : effCashback(CONFIG.DEFAULT_CASHBACK);
   const cashbackEarned = Math.round(finalTotal * totalCashbackRate / 100);
 
   const orderId = 'SWW-' + Date.now().toString(36).toUpperCase().slice(-6);
@@ -1989,7 +2015,7 @@ async function submitOrder() {
     if (coinSpend > 0) adminMsg += `\n🪙 SWWCOIN: −${coinSpend}₽`;
     if (discount > 0) adminMsg += `\n💎 Купон: −${discount}₽`;
     adminMsg += `\n💰 К оплате: ${finalTotal}₽`;
-    adminMsg += `\n🪙 Кешбек: +${cashbackEarned}`;
+    adminMsg += `\n🪙 Кешбек: +${cashbackEarned}${cashbackX2 ? ' ⚡X2' : ''}${boostActive() ? ' (бонус кейса +' + fmtPct(boostPercent()) + '%)' : ''}`;
     if (comment) adminMsg += `\n\n💬 ${comment}`;
 
     if (BOT_TOKEN && !BOT_TOKEN.startsWith('__')) {
@@ -2085,6 +2111,19 @@ const CASE_COIN_ITEMS = [
   { label: '100', amount: 100, rarity: 'legendary', weight: 1.5 }
 ];
 
+const CASE_CASHBACK_ITEMS = [
+  { label: '+1',  cashback: 1,  rarity: 'common',    weight: 26 },
+  { label: '+2',  cashback: 2,  rarity: 'common',    weight: 21 },
+  { label: '+3',  cashback: 3,  rarity: 'uncommon',  weight: 16 },
+  { label: '+4',  cashback: 4,  rarity: 'uncommon',  weight: 12 },
+  { label: '+5',  cashback: 5,  rarity: 'rare',      weight: 9 },
+  { label: '+6',  cashback: 6,  rarity: 'rare',      weight: 6 },
+  { label: '+7',  cashback: 7,  rarity: 'epic',      weight: 4 },
+  { label: '+8',  cashback: 8,  rarity: 'epic',      weight: 3 },
+  { label: '+9',  cashback: 9,  rarity: 'epic',      weight: 2 },
+  { label: '+10', cashback: 10, rarity: 'legendary', weight: 1 }
+];
+
 function pickWeighted(items) {
   const total = items.reduce((s, it) => s + it.weight, 0);
   let r = Math.random() * total;
@@ -2114,11 +2153,170 @@ function renderCases() {
     <div class="cases-container">
       ${renderCaseCard('coupon')}
       ${renderCaseCard('coin')}
+      ${renderCashbackCaseCard()}
     </div>
     ${user.isAdmin ? `<button class="admin-action-btn btn-cyan" style="margin-top:14px;" onclick="showSubOverlay(null, 'test')">👁 Показать окно подписки (тест)</button>` : ''}
   `;
   updateCaseTimers();
 }
+
+function renderCashbackCaseCard() {
+  const left = cashbackLeft();
+  const canOpen = user.isAdmin || left <= 0;
+  return `
+    <div class="case-card cashback">
+      <div class="case-head">
+        <div class="case-icon">💸</div>
+        <div class="case-info">
+          <div class="case-name">Кейс с кешбеком</div>
+          <div class="case-desc">+1…10% к кешбеку на 24 часа · раз в 7 дней</div>
+        </div>
+      </div>
+      <div class="case-strip-wrap">
+        <div class="case-strip-pointer"></div>
+        <div class="case-strip" id="strip-cashback">${buildStrip(CASE_CASHBACK_ITEMS, '%')}</div>
+      </div>
+      <button class="case-open-btn ${canOpen ? '' : 'cooling'}" id="btn-cashback" onclick="openCashbackCase()">
+        ${canOpen ? '💸 Открыть кейс' : '⏳ Ждите'}
+      </button>
+      <div class="case-timer" id="timer-cashback"></div>
+      <div class="case-result" id="result-cashback"></div>
+    </div>`;
+}
+
+// Сколько мс осталось до следующего открытия кейса с кешбеком
+function cashbackLeft() {
+  if (!cashbackBoost || !cashbackBoost.openedAt) return 0;
+  return CONFIG.CASES.CASHBACK_COOLDOWN_MS - (Date.now() - cashbackBoost.openedAt);
+}
+
+function updateCashbackCaseTimer() {
+  const timerEl = document.getElementById('timer-cashback');
+  const btnEl = document.getElementById('btn-cashback');
+  if (!timerEl || !btnEl || caseOpening.cashback) return;
+  btnEl.disabled = false;
+  if (user.isAdmin) {
+    timerEl.innerHTML = '<span style="color:#06ffa5;">✅ Безлимит</span>';
+    btnEl.textContent = '💸 Открыть кейс'; btnEl.classList.remove('cooling');
+    return;
+  }
+  const left = cashbackLeft();
+  if (left <= 0) {
+    timerEl.innerHTML = '<span style="color:#06ffa5;">✅ Можно открыть!</span>';
+    btnEl.textContent = '💸 Открыть кейс'; btnEl.classList.remove('cooling');
+  } else {
+    timerEl.innerHTML = `⏳ Через: <span style="color:#ffb020;font-weight:700;">${formatCooldown(left)}</span>`;
+    btnEl.textContent = '⏳ Ждите'; btnEl.classList.add('cooling');
+  }
+}
+
+async function openCashbackCase() {
+  if (caseOpening.cashback) return;
+  if (!user.isAdmin && cashbackLeft() > 0) {
+    toast(`⏳ Следующий кейс через ${formatCooldown(cashbackLeft())}`, '⏳');
+    updateCashbackCaseTimer();
+    return;
+  }
+  caseOpening.cashback = true;
+
+  const sub = await checkChannelSubRetry();
+  if (sub === 'unconfigured') {
+    if (user.isAdmin) toast('⚠️ Укажи CONFIG.CHANNEL.ID — подписка не проверяется', '⚠️');
+  } else if (sub === 'error') {
+    console.warn('Проверка подписки не удалась:', lastSubError);
+  } else if (sub !== true) {
+    caseOpening.cashback = false;
+    showSubOverlay('cashback', sub);
+    return;
+  }
+
+  const winnerIndex = pickWeighted(CASE_CASHBACK_ITEMS);
+  const winner = CASE_CASHBACK_ITEMS[winnerIndex];
+  const CD = CONFIG.CASES.CASHBACK_COOLDOWN_MS;
+
+  // Приз записываем сразу и атомарно: защита от двойного открытия и от закрытия приложения во время анимации
+  let ok = false;
+  try {
+    const res = await db.ref('users/' + user.id + '/cashbackBoost').transaction(cur => {
+      if (!user.isAdmin && cur && cur.openedAt && Date.now() - cur.openedAt < CD) return;   // уже открывал
+      const now = Date.now();
+      return { percent: winner.cashback, openedAt: now, expiresAt: now + CONFIG.CASES.CASHBACK_TTL_MS };
+    });
+    ok = res.committed;
+  } catch (e) { ok = false; }
+  if (!ok) {
+    caseOpening.cashback = false;
+    toast('❌ Кейс сейчас недоступен', '❌');
+    updateCashbackCaseTimer();
+    return;
+  }
+
+  const btn = document.getElementById('btn-cashback');
+  if (btn) { btn.disabled = true; btn.textContent = '💸 Открываем...'; }
+  const strip = document.getElementById('strip-cashback');
+  const resultEl = document.getElementById('result-cashback');
+  if (resultEl) resultEl.innerHTML = '';
+  if (strip) {
+    const WIN_POS = 45, itemWidth = 110;
+    const centerOffset = strip.parentElement.clientWidth / 2 - itemWidth / 2;
+    strip.style.transition = 'none';
+    strip.style.transform = 'translateX(0)';
+    strip.innerHTML = buildStrip(CASE_CASHBACK_ITEMS, '%', winnerIndex, WIN_POS);
+    void strip.offsetWidth;
+    const jitter = (Math.random() - 0.5) * 60;
+    strip.style.transition = 'transform 5s cubic-bezier(0.15, 0.85, 0.25, 1)';
+    strip.style.transform = `translateX(${-(WIN_POS * itemWidth - centerOffset) + jitter}px)`;
+  }
+  // Пока крутится лента, бонус в шапке не показываем (чтобы не спойлерить)
+  setTimeout(() => {
+    caseOpening.cashback = false;
+    renderBoostBar();
+    const el = document.getElementById('result-cashback');
+    if (el) el.innerHTML = `
+      <div style="color:var(--success);font-size:14px;">🎉 Ваш кешбек</div>
+      <div style="font-size:26px;font-weight:900;color:var(--success);margin:8px 0;">+${winner.cashback}%</div>
+      <div style="font-size:12px;color:var(--text-dim);">Действует 24 часа на все заказы</div>`;
+    updateCashbackCaseTimer();
+    refreshCashbackUi();
+  }, 5200);
+}
+
+// Обновляем проценты кешбека на экране, не сбрасывая открытую категорию
+function refreshCashbackUi() {
+  if (!initialized) return;
+  if (currentPage === 'order') renderOrder();
+  else if (currentPage === 'catalog') {
+    if (document.getElementById('productsList')) renderProductsInPlace();
+    else if (document.querySelector('.hero')) render();
+  }
+}
+
+/* ---------- Полоска «Ваш кешбек» сверху ---------- */
+function fmtHMS(ms) {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  const p = n => String(n).padStart(2, '0');
+  return `${p(Math.floor(t / 3600))}:${p(Math.floor(t % 3600 / 60))}:${p(t % 60)}`;
+}
+function renderBoostBar() {
+  const el = document.getElementById('boostBar');
+  if (!el) return;
+  const pills = [];
+  if (boostActive() && !caseOpening.cashback) {
+    pills.push(`<div class="boost-pill"><span class="boost-ico">💸</span><span>Ваш кешбек: <b>+${fmtPct(boostPercent())}%</b></span><span class="boost-time">осталось ${fmtHMS(cashbackBoost.expiresAt - Date.now())}</span></div>`);
+  }
+  if (cashbackX2) pills.push(`<div class="boost-pill x2"><span class="boost-ico">⚡</span><span><b>X2 кешбек</b> на все заказы</span></div>`);
+  const html = pills.join('');
+  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+  el.style.display = html ? 'flex' : 'none';
+}
+setInterval(() => {
+  if (boostActive() || cashbackX2 || (cashbackBoost && cashbackBoost.expiresAt)) {
+    const was = document.getElementById('boostBar')?.dataset.h || '';
+    renderBoostBar();
+    // бонус только что истёк: пересчитаем отображаемые %
+    if (was && !boostActive() && !cashbackX2) refreshCashbackUi();
+  }
+}, 1000);
 
 function casePrice(type) {
   return type === 'coupon' ? CONFIG.CASES.COUPON_PRICE : CONFIG.CASES.COIN_PRICE;
@@ -2157,6 +2355,7 @@ function renderCaseCard(type) {
 }
 
 function caseIcon(it, suffix) {
+  if (it.cashback != null) return it.cashback >= 9 ? '💎' : it.cashback >= 6 ? '⭐' : '🪙';
   if (suffix === '%') return it.discount === 0 ? '❌' : it.discount >= 30 ? '💎' : it.discount >= 15 ? '⭐' : '🎫';
   return it.amount === 0 ? '❌' : it.amount >= 100 ? '💎' : it.amount >= 50 ? '⭐' : '🪙';
 }
@@ -2179,7 +2378,7 @@ function buildStrip(items, suffix, winnerIdx, winnerPos) {
   if (winnerIdx != null) seq[winnerPos] = winnerIdx;
   return seq.map(idx => {
     const it = items[idx];
-    const label = suffix ? `${it.label} ${suffix}` : it.label;
+    const label = suffix && !String(it.label).endsWith(suffix) ? `${it.label} ${suffix}` : it.label;
     return `<div class="case-item rarity-${it.rarity}">
       <div class="case-item-icon">${caseIcon(it, suffix)}</div>
       <div class="case-item-label">${label}</div>
@@ -2290,10 +2489,12 @@ function onSubConfirmed() {
   const t = subPendingType;
   closeSubOverlay();
   toast('✅ Подписка подтверждена', '✅');
-  if (t) openCase(t);
+  if (t === 'cashback') openCashbackCase();
+  else if (t) openCase(t);
 }
 
 function updateCaseTimers() {
+  updateCashbackCaseTimer();
   ['coupon', 'coin'].forEach(type => {
     const timerEl = document.getElementById(`timer-${type}`);
     const btnEl = document.getElementById(`btn-${type}`);
@@ -3211,6 +3412,10 @@ function renderAdmin() {
     <div id="allPromosList"></div>
     <button class="admin-action-btn btn-purple" onclick="renderAllPromosAdmin()">🔄 Обновить</button>
 
+    <div class="section-title" style="margin-top:20px;">⚡ X2 кешбек</div>
+    <button class="admin-action-btn ${cashbackX2 ? 'btn-red' : 'btn-green'}" onclick="adminToggleX2()">${cashbackX2 ? '⏹ Выключить X2 кешбек (сейчас ВКЛ)' : '⚡ Включить X2 кешбек (сейчас выкл)'}</button>
+    <div style="font-size:11px;color:var(--text-dim);margin-top:6px;">Удваивает кешбек во всех новых заказах у всех клиентов, пока включено. У клиентов сверху появится плашка.</div>
+
     <div class="section-title" style="margin-top:20px;">🎨 Тема</div>
     <button class="admin-action-btn btn-cyan" onclick="toggleWinter()">❄️ Зимняя тема</button>
 
@@ -3219,6 +3424,17 @@ function renderAdmin() {
   `;
   renderAllPromosAdmin();
   adminRenderRedeemList();
+}
+
+async function adminToggleX2() {
+  if (!user || !user.isAdmin) return;
+  const on = !cashbackX2;
+  try {
+    await db.ref('meta/settings/cashbackX2').set(on);
+    toast(on ? '⚡ X2 кешбек включён для всех' : '⏹ X2 кешбек выключен', '⚡');
+  } catch (e) {
+    toast('❌ Нет прав: войдите админом в «Консоли» и проверьте правила Firebase', '❌');
+  }
 }
 
 async function adminSaveGlobalCashback() {
@@ -4511,7 +4727,8 @@ function faqTopics() {
       'Во вкладке <b>«Кейсы»</b> два кейса: со скидками и с монетами.',
       'Бесплатно кейс можно открыть раз в ' + Math.round(C.CASES.COUPON_COOLDOWN_MS / 86400000) + ' дня (скидки) и раз в ' + Math.round(C.CASES.COIN_COOLDOWN_MS / 86400000) + ' дней (монеты). Нужна подписка на наш канал.',
       'Не хотите ждать? Нажмите <b>«Купить и открыть»</b>: ' + C.CASES.COUPON_PRICE + ' 🪙 за кейс со скидками, ' + C.CASES.COIN_PRICE + ' 🪙 за кейс с монетами. Монеты спишутся с баланса.',
-      'Выигранная скидка становится промокодом и <b>сгорает через 30 дней</b>.'
+      'Выигранная скидка становится промокодом и <b>сгорает через 30 дней</b>.',
+      '<b>Кейс с кешбеком</b>: открывается раз в 7 дней, купить его нельзя. Выпадает +1…10% к кешбеку, который действует <b>24 часа</b>. Сверху сайта видно «Ваш кешбек» и сколько времени осталось.'
     ], actions: [{ t: '🎁 К кейсам', js: "faqGoPage('cases')" }] },
     { id: 'advent', icon: '🎄', name: 'Адвент-календарь', sub: 'Подарки каждый день', steps: [
       'Когда календарь запущен, в <b>Профиле</b> появляется карточка «Адвент».',
