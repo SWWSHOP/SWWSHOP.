@@ -1207,3 +1207,35 @@ body.winter .logo::after {
 .act-timeline { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .act-ev { display: flex; gap: 10px; font-size: 12.5px; line-height: 1.4; }
 .act-t { flex-shrink: 0; width: 38px; color: var(--text-dim); font-family: 'Courier New', monospace; font-size: 11px; padding-top: 1px; }
+
+/* ===== Кейс с кешбеком и плашка «Ваш кешбек» ===== */
+.case-card.cashback {
+  background: linear-gradient(135deg, rgba(6,255,165,0.07), rgba(0,212,255,0.05));
+  border-color: rgba(6,255,165,0.4);
+}
+.case-card.cashback .case-icon {
+  background: linear-gradient(135deg, rgba(6,255,165,0.2), rgba(0,212,255,0.1));
+  border: 1px solid rgba(6,255,165,0.4);
+}
+.case-card.cashback .case-name { color: var(--success); }
+.case-card.cashback .case-strip-wrap { border-color: var(--success); box-shadow: inset 0 0 30px rgba(0,0,0,0.6), 0 0 26px rgba(6,255,165,0.18); }
+.case-card.cashback .case-open-btn {
+  background: linear-gradient(135deg, var(--success), #00d4ff); color: #052e1f; box-shadow: 0 6px 20px rgba(6,255,165,0.35);
+}
+.boost-bar {
+  position: sticky; top: 58px; z-index: 90;
+  display: flex; flex-direction: column; gap: 6px; align-items: center;
+  padding: 8px 12px 0; pointer-events: none;
+}
+.boost-pill {
+  display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
+  padding: 7px 14px; border-radius: 30px; font-size: 13px; font-weight: 600; color: #e6edf7;
+  background: rgba(6,40,34,0.88); border: 1px solid rgba(6,255,165,0.55);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 6px 22px rgba(6,255,165,0.2);
+}
+.boost-pill b { color: var(--success); font-weight: 900; }
+.boost-pill .boost-time { font-family: 'Courier New', monospace; font-weight: 800; color: var(--gold); font-size: 12.5px; }
+.boost-pill.x2 { background: rgba(48,34,4,0.9); border-color: rgba(255,215,0,0.6); box-shadow: 0 6px 22px rgba(255,215,0,0.22); }
+.boost-pill.x2 b { color: var(--gold); }
+body.light .boost-pill { background: rgba(255,255,255,0.95); color: #0a0e17; }
